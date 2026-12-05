@@ -225,6 +225,19 @@
     },
     "timeout": 7200000
   },
+  "MaaPetit_CoastalBeachcomb": {
+    "recognition": "DirectHit",
+    "action": "Custom",
+    "custom_action": "maapetit.coastal_beachcomb",
+    "custom_action_param": {
+      "max_catches": 0,
+      "auto_eat": true,
+      "record_harvest": true,
+      "step_mode": "pulse",
+      "coast_offset_px": 120
+    },
+    "timeout": 7200000
+  },
   "MaaPetit_BazaarBridgeFishing": {
     "recognition": "DirectHit",
     "action": "Custom",

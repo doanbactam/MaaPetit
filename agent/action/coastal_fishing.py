@@ -87,6 +87,9 @@ def _cancel_fish_cooldown_s(cancel_reason: str | None) -> float:
 class CoastalFishingAction(CustomAction):
     """Autonomous top-down coastal patrol fishing loop for 《星布谷地》."""
 
+    # Task name used in shared stop/eat log messages (overridden by subclasses).
+    _task_label = "海岸巡逻钓鱼"
+
     @staticmethod
     def _is_zero_hunger(food_vision: FoodVision, frame) -> bool:
         if not food_vision.ready:
@@ -136,10 +139,10 @@ class CoastalFishingAction(CustomAction):
 
         adapter.release()
         if not auto_eat:
-            runtime.log("检测到饥饿值为 0 且未开启自动吃食物，海岸巡逻钓鱼安全停止。")
+            runtime.log(f"检测到饥饿值为 0 且未开启自动吃食物，{self._task_label}安全停止。")
             return (False, 0, frame)
         if not food_st.food_configured:
-            runtime.log("检测到饥饿值为 0，但快捷栏未配置食物，海岸巡逻钓鱼安全停止。")
+            runtime.log(f"检测到饥饿值为 0，但快捷栏未配置食物，{self._task_label}安全停止。")
             return (False, 0, frame)
 
         latest = frame
@@ -152,7 +155,7 @@ class CoastalFishingAction(CustomAction):
                 runtime.log("检测到饥饿值为 0，已自动按 Z 补充食物。", detail=True)
                 return (True, 1, latest)
             if attempt >= MAX_EAT_ATTEMPTS:
-                runtime.log("连续 2 次按 Z 后饥饿值仍为 0（餐食已耗尽或处于冷却），海岸巡逻钓鱼安全停止。")
+                runtime.log(f"连续 2 次按 Z 后饥饿值仍为 0（餐食已耗尽或处于冷却），{self._task_label}安全停止。")
         return (False, 0, latest)
 
     def _try_fallback_eat(
@@ -166,11 +169,11 @@ class CoastalFishingAction(CustomAction):
         reason: str,
     ) -> tuple[bool, bool, int]:
         if not auto_eat or exhausted_recoveries >= MAX_EAT_ATTEMPTS:
-            runtime.log(f"{reason}，海岸巡逻钓鱼安全停止。")
+            runtime.log(f"{reason}，{self._task_label}安全停止。")
             return (False, False, exhausted_recoveries)
         st_now = food_vision.inspect(ref_frame) if food_vision.ready else None
         if st_now is not None and st_now.hud_visible and not st_now.food_configured:
-            runtime.log("检测到角色没有力气且快捷栏未配置食物，海岸巡逻钓鱼安全停止。")
+            runtime.log(f"检测到角色没有力气且快捷栏未配置食物，{self._task_label}安全停止。")
             return (False, False, exhausted_recoveries)
         next_recoveries = exhausted_recoveries + 1
         runtime.press_key(VK_Z, post_delay=1.45)

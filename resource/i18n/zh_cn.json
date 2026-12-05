@@ -227,5 +227,18 @@
   "option.AssistRhythm.label": "自动节奏挑战",
   "option.AssistRhythm.description": "参加星空街市阿莱舞台「节奏挑战」时自动识别主持人动作并按节拍回放 A/W/D，不依赖音频、自适应曲速。",
   "option.AssistCooking.label": "辅助做菜",
-  "option.AssistCooking.description": "做菜时自动按 Esc 跳过烹饪过场动画，并在弹出「获得物品」结算页时自动按 Esc 关闭，全程不移动鼠标。"
+  "option.AssistCooking.description": "做菜时自动按 Esc 跳过烹饪过场动画，并在弹出「获得物品」结算页时自动按 Esc 关闭，全程不移动鼠标。",
+  "preset.CoastalBeachcomb.label": "海岸巡逻自动赶海",
+  "preset.CoastalBeachcomb.description": "手持赶海钳站在礁石或珊瑚浅滩边启动：自动沿海岸往返巡逻，出现黄色赶海提示时立即停步捕捉，遇尽头自动掉头续跑。",
+  "task.coastal_beachcomb.label": "海岸巡逻自动赶海",
+  "task.coastal_beachcomb.description": "先按 Tab 切换为赶海钳，再站在海边礁石或珊瑚浅滩启动（建议关闭 HDR/滤镜并将视角滚轮拉远）：压低至最俯视视角沿海岸浅滩巡逻，出现黄色赶海捕捉提示时立即停步左键捕捉，自动跳过新图鉴气泡并统计收获，遇栈桥或尽头卡阻自动掉头往返。",
+  "option.CoastalBeachcomb_MaxCatches.label": "计划捕捉次数",
+  "option.CoastalBeachcomb_MaxCatches.description": "默认无限巡逻，沿海岸往返持续赶海直到背包已满或食物耗尽安全停止；也可改为固定捕捉次数。",
+  "option.CoastalBeachcomb_MaxCatches.case.unlimited": "无限巡逻（推荐，直到背包满或无食物）",
+  "option.CoastalBeachcomb_StepMode.label": "巡逻步伐",
+  "option.CoastalBeachcomb_StepMode.description": "赶海目标靠近过快会逃跑：慢步试探会走一小段停一下观察提示，更不易惊跑或错过；连续行走巡逻更快但更容易走过头。",
+  "option.CoastalBeachcomb_StepMode.case.pulse": "慢步试探（推荐）",
+  "option.CoastalBeachcomb_StepMode.case.continuous": "连续行走（更快）",
+  "option.CoastalBeachcomb_AutoEat.description": "巡逻与捕捉时检测饥饿值，为 0 且已配置快捷食物时自动按 Z 补充；食物耗尽时安全停机。",
+  "option.CoastalBeachcomb_RecordHarvest.description": "每次捕捉后识别获得提示中的名称，结束时汇总本轮赶海收获。"
 }
