@@ -220,6 +220,13 @@ export default {
 
   // Task list
   taskList: {
+    inGameHotkeys: 'In-game hotkeys',
+    inGameHotkeysHint: '{{start}} to start / {{stop}} to stop, even while the game is focused. Click to {{action}}',
+    inGameHotkeysEnable: 'enable',
+    inGameHotkeysDisable: 'disable',
+    inGameHotkeysOn: 'On',
+    inGameHotkeysOff: 'Off',
+    runProgress: 'Running {{done}}/{{total}}',
     title: 'Task List',
     selectAll: 'Select All',
     deselectAll: 'Deselect All',
@@ -295,6 +302,8 @@ export default {
     originalName: 'Original Name',
     cannotEditRunningTask: 'Cannot edit options for running or completed tasks',
     // Description content loading
+    showMoreDescription: 'Show full description',
+    showLessDescription: 'Show less',
     loadingDescription: 'Loading description...',
     loadedFromFile: 'Content loaded from local file',
     loadedFromUrl: 'Content loaded from URL',

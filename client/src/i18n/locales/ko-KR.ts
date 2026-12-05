@@ -216,6 +216,13 @@ export default {
 
   // 작업 목록
   taskList: {
+    inGameHotkeys: '게임 내 단축키',
+    inGameHotkeysHint: '{{start}} 시작 / {{stop}} 중지 (게임 화면에서도 사용 가능). 클릭하여 {{action}}',
+    inGameHotkeysEnable: '켜기',
+    inGameHotkeysDisable: '끄기',
+    inGameHotkeysOn: '켜짐',
+    inGameHotkeysOff: '꺼짐',
+    runProgress: '실행 중 {{done}}/{{total}}',
     title: '작업 목록',
     selectAll: '모두 선택',
     deselectAll: '모두 선택 해제',
@@ -286,6 +293,8 @@ export default {
     originalName: '원래 이름',
     cannotEditRunningTask: '실행 중이거나 완료된 작업의 옵션은 편집할 수 없습니다',
     // 설명 콘텐츠 로딩
+    showMoreDescription: '설명 전체 보기',
+    showLessDescription: '설명 접기',
     loadingDescription: '설명 로딩 중...',
     loadedFromFile: '로컬 파일에서 로드됨',
     loadedFromUrl: '네트워크에서 로드됨',

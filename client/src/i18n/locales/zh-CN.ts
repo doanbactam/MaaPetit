@@ -213,6 +213,13 @@ export default {
 
   // 任务列表
   taskList: {
+    inGameHotkeys: '游戏内快捷键',
+    inGameHotkeysHint: '{{start}} 开始 / {{stop}} 停止，在游戏里也能用。点击{{action}}',
+    inGameHotkeysEnable: '开启',
+    inGameHotkeysDisable: '关闭',
+    inGameHotkeysOn: '已开启',
+    inGameHotkeysOff: '未开启',
+    runProgress: '执行中 {{done}}/{{total}}',
     title: '任务列表',
     selectAll: '全选',
     deselectAll: '取消全选',
@@ -286,6 +293,8 @@ export default {
     originalName: '原始名称',
     cannotEditRunningTask: '已执行或正在执行的任务无法编辑选项',
     // 描述内容加载
+    showMoreDescription: '展开全部说明',
+    showLessDescription: '收起说明',
     loadingDescription: '加载描述中...',
     loadedFromFile: '内容来自本地文件',
     loadedFromUrl: '内容来自网络',
