@@ -94,7 +94,7 @@ def _cancel_spot_ttl_s(cancel_reason: str | None) -> float:
     if cancel_reason == "on_target_miss":
         return 6.0
     if cancel_reason == "out_of_range":
-        return 5.0
+        return 3.5
     return 3.0
 
 
@@ -223,6 +223,7 @@ class CoastalFishingAction(CustomAction):
         target_quality: str = "all",
         tracker: CoastalAdaptiveTracker | None = None,
         expect_xy: tuple[float, float] | None = None,
+        sightings: FishSightingTracker | None = None,
     ) -> tuple[FishShadow | None, int]:
         """Confirm a fish shadow from a shifted camera angle before committing to cast.
 
@@ -231,8 +232,10 @@ class CoastalFishingAction(CustomAction):
         fish shadow persists in open deep ocean, and returns `(verified_fish, yaw_applied)`.
 
         The shadow must persist at a consistent place: near `expect_xy` (the patrol sighting)
-        on the settled frame, then near one of those settled shadows after the yaw. Unrelated
-        glints that merely appear somewhere in view on each frame no longer confirm each other.
+        on the settled frame, then roughly near one of those settled shadows after the yaw.
+        Unrelated glints that merely appear somewhere in view on each frame no longer confirm
+        each other. The after-yaw place check depends on camera sensitivity, so `sightings`
+        switches it off for the session once it rejects twice in a row.
         """
         adapter.check()
         # 1. Confirm after walking momentum settles.
@@ -260,7 +263,11 @@ class CoastalFishingAction(CustomAction):
 
         def _yaw_gate(ax: float, ay: float) -> float:
             # The yaw rotates the scene around the player, so points farther out shift more.
-            return 90.0 + 0.26 * math.hypot(ax - PLAYER_SCREEN_CENTER[0], ay - PLAYER_SCREEN_CENTER[1])
+            # 0.6 rad allows ~4.5x the nominal camera sensitivity (65 counts ~ 7.5 deg).
+            return 120.0 + 0.60 * math.hypot(ax - PLAYER_SCREEN_CENTER[0], ay - PLAYER_SCREEN_CENTER[1])
+
+        place_gate = sightings is None or sightings.yaw_gate_enabled
+        place_mismatch = False
 
         # 2. Shift viewing angle slightly toward the ocean side to confirm from a second angle.
         # Allow one brief re-capture (0.10s) if breaking surf momentarily hides the fish on frame2.
@@ -276,19 +283,30 @@ class CoastalFishingAction(CustomAction):
                 if tracker is not None
                 else detect_fish_shadows(frame2)
             )
-            f2 = select_fish_shadows(
+            f2_all = select_fish_shadows(
                 [
                     f
                     for f in raw_f2
-                    if 115.0 <= f.cy <= 575.0
-                    and f.dist_to_player <= 535.0
-                    and _near_any(f, f1_xy, _yaw_gate)
+                    if 115.0 <= f.cy <= 575.0 and f.dist_to_player <= 535.0
                 ],
                 target_quality=target_quality,
             )
+            f2_placed = [f for f in f2_all if _near_any(f, f1_xy, _yaw_gate)]
+            f2 = f2_placed if place_gate else f2_all
             if f2:
-                return (f2[0], yaw_dx)
+                if sightings is not None and f2_placed:
+                    sightings.note_yaw_place(True)
+                # Prefer the shadow that stayed in place even when the place check is off.
+                return ((f2_placed or f2)[0], yaw_dx)
+            if f2_all:
+                place_mismatch = True
 
+        if sightings is not None and place_gate and place_mismatch:
+            if sightings.note_yaw_place(False):
+                runtime.log(
+                    "换视角后鱼影位置连续两次对不上（可能与镜头灵敏度有关），本次巡逻改为不比对位置的二次确认。",
+                    detail=True,
+                )
         # No fish confirmed at second angle -> restore original coastline yaw and keep patrolling.
         relative_camera(runtime.controller, -yaw_dx, 0)
         runtime.sleep(0.08)
@@ -867,7 +885,7 @@ class CoastalFishingAction(CustomAction):
                             retract_attempts = 0
                         prev_motion_frame = None
                         stall_ticks = 0
-                        sightings.clear_anchor()
+                        sightings.clear_sightings()
                         continue
                 else:
                     retract_attempts = 0
@@ -875,6 +893,7 @@ class CoastalFishingAction(CustomAction):
                 # 5. Non-blocking periodic downward pitch keep-down (never stops walking or loops on bright surf foam).
                 if now - last_pitch_keep_at >= 6.0:
                     relative_camera(runtime.controller, 0, 120)
+                    sightings.note_pitch(120)
                     last_pitch_keep_at = now
 
                 ocean = segment_open_ocean(frame, tracker=adaptive_tracker)
@@ -909,9 +928,10 @@ class CoastalFishingAction(CustomAction):
                 if sighting is not None:
                     best_fish, fish_confirm_streak = sighting
                     if fish_confirm_streak == 1:
-                        if sightings.restarts >= 1:
-                            # The previous sighting did not hold its place (glint-like flicker):
-                            # count it like a failed re-check so a noisy branch gets tightened.
+                        if sightings.unconfirmed_frames >= 3:
+                            # Three frames in a row showed shadows and none held its place
+                            # (glint-like flicker): count it like a failed re-check so a
+                            # persistently noisy branch gets tightened.
                             hop_note = adaptive_tracker.record_verify_result(
                                 verified=False,
                                 candidate=best_fish,
@@ -924,7 +944,7 @@ class CoastalFishingAction(CustomAction):
                         # Sightings that keep hopping around no longer hold the patrol in place.
                         if (
                             walking
-                            and sightings.restarts < 2
+                            and sightings.unconfirmed_frames <= 2
                             and (best_fish.cy >= 230.0 or best_fish.dist_to_player <= 400.0)
                         ):
                             adapter._up(fwd_b)
@@ -932,7 +952,7 @@ class CoastalFishingAction(CustomAction):
                             runtime.sleep(0.08)
                             continue
                     if fish_confirm_streak >= 2:
-                        sightings.clear_anchor()
+                        sightings.clear_sightings()
                         patrol_fish = best_fish
                         if walking:
                             adapter._up(fwd_b)
@@ -945,6 +965,7 @@ class CoastalFishingAction(CustomAction):
                             target_quality=target_quality,
                             tracker=adaptive_tracker,
                             expect_xy=(patrol_fish.cx, patrol_fish.cy),
+                            sightings=sightings,
                         )
                         if runtime.stopped:
                             return False
@@ -967,7 +988,7 @@ class CoastalFishingAction(CustomAction):
                                 patrol_fish.cy,
                                 now=reject_at,
                                 walk_time=walk_time,
-                                ttl_s=1.2,
+                                ttl_s=0.8,
                             )
                             if rejected_verify_count >= 2:
                                 skip_fish_until = reject_at + 0.55

@@ -1712,48 +1712,71 @@ class TestCoastalFishSightingMemory(unittest.TestCase):
     def test_sighting_tracker_confirms_only_same_place_and_tolerates_one_gap(self) -> None:
         tracker = cv_mod.FishSightingTracker()
         fish = _fish(500, 300, dist=180)
+        moved = _fish(520, 306, dist=170)
+        other = _fish(900, 250, dist=310)
+        other_moved = _fish(890, 262, dist=300)
 
         # Same fish drifting a little between two frames -> confirmed on the second.
         self.assertEqual(tracker.observe([fish], 10.0), (fish, 1))
-        moved = _fish(520, 306, dist=170)
         self.assertEqual(tracker.observe([moved], 10.2), (moved, 2))
+        self.assertEqual(tracker.unconfirmed_frames, 0)
 
-        # Glints hopping between unrelated places never reach a second sighting.
-        tracker.clear_anchor()
-        hops = [_fish(300, 200, dist=400), _fish(900, 480, dist=270), _fish(420, 520, dist=240)]
+        # Glints hopping between unrelated places never reach a second sighting, and the
+        # run of unconfirmed frames is reported so the patrol can keep walking through them.
+        tracker.clear_sightings()
+        hops = [
+            _fish(300, 200, dist=400),
+            _fish(900, 480, dist=270),
+            _fish(420, 520, dist=240),
+            _fish(760, 180, dist=270),
+        ]
         for i, glint in enumerate(hops):
-            res = tracker.observe([glint], 20.0 + 0.2 * i)
-            self.assertEqual(res, (glint, 1))
-        self.assertEqual(tracker.restarts, 2)
+            self.assertEqual(tracker.observe([glint], 20.0 + 0.2 * i), (glint, 1))
+            self.assertEqual(tracker.unconfirmed_frames, i + 1)
 
-        # The anchored fish is followed even when another shadow is ranked first.
-        tracker.clear_anchor()
-        other = _fish(900, 250, dist=310)
+        # A fish already seen in place wins over a newly appeared shadow ranked ahead of it.
+        tracker.clear_sightings()
         self.assertEqual(tracker.observe([fish], 30.0), (fish, 1))
         self.assertEqual(tracker.observe([other, moved], 30.2), (moved, 2))
-        self.assertEqual(tracker.restarts, 0)
+
+        # Two real fish whose detections flicker alternately still confirm (each is followed
+        # separately and survives one empty frame of its own).
+        tracker.clear_sightings()
+        self.assertEqual(tracker.observe([fish], 35.0), (fish, 1))
+        self.assertEqual(tracker.observe([other], 35.2), (other, 1))
+        self.assertEqual(tracker.observe([moved], 35.4), (moved, 2))
+        tracker.clear_sightings()
+        self.assertEqual(tracker.observe([fish], 36.0), (fish, 1))
+        self.assertEqual(tracker.observe([other], 36.2), (other, 1))
+        self.assertEqual(tracker.observe([other_moved], 36.4), (other_moved, 2))
 
         # One empty frame (surf over the fish) keeps the count; two in a row drop it.
-        tracker.clear_anchor()
+        tracker.clear_sightings()
         self.assertEqual(tracker.observe([fish], 40.0), (fish, 1))
         self.assertIsNone(tracker.observe([], 40.2))
         self.assertEqual(tracker.observe([moved], 40.4), (moved, 2))
-        tracker.clear_anchor()
+        tracker.clear_sightings()
         self.assertEqual(tracker.observe([fish], 50.0), (fish, 1))
         self.assertIsNone(tracker.observe([], 50.2))
         self.assertIsNone(tracker.observe([], 50.4))
+        self.assertEqual(tracker.unconfirmed_frames, 0)
         self.assertEqual(tracker.observe([moved], 50.6), (moved, 1))
 
-        # Steering yaw between frames rotates the scene, so the match radius loosens with it.
-        tracker.clear_anchor()
+        # Steering yaw or a pitch nudge between frames moves the scene, so the match radius
+        # loosens with it instead of losing the fish being confirmed.
         far_fish = _fish(240, 300, dist=418)
         swung = _fish(240, 440, dist=400)
+        tracker.clear_sightings()
         self.assertEqual(tracker.observe([far_fish], 60.0), (far_fish, 1))
         self.assertEqual(tracker.observe([swung], 60.1), (swung, 1))
-        tracker.clear_anchor()
+        tracker.clear_sightings()
         self.assertEqual(tracker.observe([far_fish], 61.0), (far_fish, 1))
         tracker.note_yaw(-90)
         self.assertEqual(tracker.observe([swung], 61.1), (swung, 2))
+        tracker.clear_sightings()
+        self.assertEqual(tracker.observe([far_fish], 62.0), (far_fish, 1))
+        tracker.note_pitch(120)
+        self.assertEqual(tracker.observe([swung], 62.1), (swung, 2))
 
     def test_sighting_tracker_ignores_only_the_rejected_spot(self) -> None:
         tracker = cv_mod.FishSightingTracker()
@@ -1802,7 +1825,7 @@ class TestCoastalFishSightingMemory(unittest.TestCase):
         tracker.reject(500, 300, now=400.0, walk_time=50.0, ttl_s=cf_mod._cancel_spot_ttl_s("no_reticle"))
         self.assertEqual(tracker.filter_rejected([false_spot], now=400.1, walk_time=50.0), [false_spot])
         self.assertEqual(cf_mod._cancel_spot_ttl_s("on_target_miss"), 6.0)
-        self.assertEqual(cf_mod._cancel_spot_ttl_s("out_of_range"), 5.0)
+        self.assertEqual(cf_mod._cancel_spot_ttl_s("out_of_range"), 3.5)
         self.assertEqual(cf_mod._cancel_spot_ttl_s("timeout"), 3.0)
 
     def test_verify_fish_multi_angle_requires_shadow_to_persist_in_place(self) -> None:
@@ -1849,6 +1872,39 @@ class TestCoastalFishSightingMemory(unittest.TestCase):
         # With several settled shadows, the one that persists is picked, not just the first ranked.
         fish, yaw = verify([[elsewhere, settled], [after_yaw]])
         self.assertIs(fish, after_yaw)
+
+        # The after-yaw place check depends on camera sensitivity: two place rejections in a row
+        # switch it off for the session, falling back to the previous any-shadow confirmation.
+        sightings = cv_mod.FishSightingTracker()
+        rt.log = lambda *a, **kw: None
+        far_swing = _fish(250, 560, dist=415)
+        kw = {"expect_xy": (patrol.cx, patrol.cy), "sightings": sightings}
+        fish, _ = verify([[settled], [far_swing], [far_swing]], **kw)
+        self.assertIsNone(fish)
+        self.assertTrue(sightings.yaw_gate_enabled)
+        # A shadow found in place in between resets the count.
+        fish, _ = verify([[settled], [after_yaw]], **kw)
+        self.assertIs(fish, after_yaw)
+        fish, _ = verify([[settled], [far_swing], [far_swing]], **kw)
+        self.assertIsNone(fish)
+        self.assertTrue(sightings.yaw_gate_enabled)
+        fish, _ = verify([[settled], [far_swing], [far_swing]], **kw)
+        self.assertIsNone(fish)
+        self.assertFalse(sightings.yaw_gate_enabled)
+        fish, yaw = verify([[settled], [far_swing]], **kw)
+        self.assertIs(fish, far_swing)
+        self.assertEqual(yaw, -65)
+        # The settled-frame check uses no yaw and stays on; a reset (turnaround) keeps the switch.
+        sightings.reset()
+        fish, _ = verify([[elsewhere]], **kw)
+        self.assertIsNone(fish)
+        self.assertFalse(sightings.yaw_gate_enabled)
+        # An empty after-yaw frame is not a place rejection.
+        fresh = cv_mod.FishSightingTracker()
+        for _ in range(3):
+            fish, _ = verify([[settled], [], []], expect_xy=(patrol.cx, patrol.cy), sightings=fresh)
+            self.assertIsNone(fish)
+        self.assertTrue(fresh.yaw_gate_enabled)
 
     def test_patrol_casts_at_other_fish_right_after_a_confirmed_false_spot(self) -> None:
         # A false spot sits nearest to the player (ranked first on every frame) next to a real

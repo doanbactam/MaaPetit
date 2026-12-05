@@ -157,16 +157,18 @@ class FishSightingTracker:
     """Position memory for patrol fish sightings on the walking top-down camera.
 
     Two jobs that a bare frame counter cannot do:
-    1. **Same-place confirmation**: a shadow only counts as re-seen when the next frame
-       shows a shadow near where the previous one was, so wave glints and foam flicker
-       popping up at unrelated places never add up to a confirmed fish.
+    1. **Same-place confirmation**: a shadow only counts as re-seen when a later frame
+       shows a shadow near where it was before, so wave glints and foam flicker popping
+       up at unrelated places never add up to a confirmed fish. Every shadow in view is
+       followed separately, so two real fish that flicker in and out alternately still
+       confirm, each tolerating one empty frame (surf briefly covering it).
     2. **Rejected-spot memory**: a spot proven not to hold a catchable fish is ignored on
        its own for a while, drifting down-screen with the walk, instead of blanking fish
        detection over the whole sea.
 
     The walk scrolls shore scenery down-screen at roughly 34..55 px/s. Camera yaw rotates
-    the scene around the player by an amount that depends on the game's sensitivity, so yaw
-    only widens the matching radius; a spot that became too uncertain is forgotten.
+    the scene around the player by an amount that depends on the game's camera sensitivity,
+    so yaw only widens the matching radius; a spot that became too uncertain is forgotten.
     """
 
     WALK_SCROLL_PX_S = 45.0
@@ -176,32 +178,58 @@ class FishSightingTracker:
 
     def __init__(self, player_xy: tuple[float, float] = PLAYER_SCREEN_CENTER) -> None:
         self._player_xy = player_xy
-        # Anchor being confirmed: [x, y, seen_at, hits, misses, abs_yaw_counts].
-        self._anchor: list[float] | None = None
+        # Followed shadows: [x, y, seen_at, hits, misses, abs_camera_counts].
+        self._tracks: list[list[float]] = []
         # Rejected spots: [x, y, base_radius, expires_at, walk_time_at, net_yaw_counts].
         self._rejected: list[list[float]] = []
-        # Consecutive sightings that showed up somewhere else instead of confirming the anchor.
-        self.restarts: int = 0
+        # Frames in a row that showed shadows while none was re-seen in place (glint-like).
+        self.unconfirmed_frames: int = 0
+        # After-yaw place check of the re-check (see `note_yaw_place`); survives `reset()`.
+        self.yaw_gate_enabled: bool = True
+        self._yaw_place_rejects: int = 0
 
     def _player_dist(self, x: float, y: float) -> float:
         return float(np.hypot(x - self._player_xy[0], y - self._player_xy[1]))
 
-    def reset(self) -> None:
-        """Forget everything (camera turned around or re-pitched: screen positions are stale)."""
-        self._anchor = None
-        self._rejected.clear()
-        self.restarts = 0
+    def note_yaw_place(self, held_place: bool) -> bool:
+        """Record whether the re-check found the shadow in place after its yaw.
 
-    def clear_anchor(self) -> None:
-        self._anchor = None
-        self.restarts = 0
+        How far a yaw moves the scene depends on the game's camera sensitivity. Two place
+        rejections in a row switch the after-yaw place check off for the rest of the session
+        rather than leave it rejecting real fish. Returns True when this call switched it off.
+        """
+        if not self.yaw_gate_enabled:
+            return False
+        if held_place:
+            self._yaw_place_rejects = 0
+            return False
+        self._yaw_place_rejects += 1
+        if self._yaw_place_rejects >= 2:
+            self.yaw_gate_enabled = False
+            return True
+        return False
+
+    def reset(self) -> None:
+        """Forget every position (camera turned around or re-pitched: they are stale)."""
+        self._tracks.clear()
+        self._rejected.clear()
+        self.unconfirmed_frames = 0
+
+    def clear_sightings(self) -> None:
+        self._tracks.clear()
+        self.unconfirmed_frames = 0
 
     def note_yaw(self, dx: int) -> None:
         """Record a patrol steering yaw so remembered positions loosen accordingly."""
-        if self._anchor is not None:
-            self._anchor[5] += abs(float(dx))
+        for track in self._tracks:
+            track[5] += abs(float(dx))
         for spot in self._rejected:
             spot[5] += float(dx)
+
+    def note_pitch(self, dy: int) -> None:
+        """Record a pitch nudge; it can shift shadows being confirmed if pitch was not clamped."""
+        for track in self._tracks:
+            track[5] += abs(float(dy))
 
     def reject(
         self,
@@ -252,34 +280,53 @@ class FishSightingTracker:
         ]
 
     def observe(self, fishes: list[FishShadow], now: float) -> tuple[FishShadow, int] | None:
-        """Feed this frame's ready shadows; return `(shadow, consecutive same-place sightings)`.
+        """Feed this frame's ready shadows (ranked); return `(shadow, same-place sightings)`.
 
-        Tolerates a single empty frame (surf briefly covering the fish) without losing count.
-        `restarts` counts sightings in a row that appeared elsewhere instead of confirming,
-        which is how flickering glints look; the caller uses it to keep walking through them.
+        Returns the best-ranked shadow already seen at least twice in place, else the
+        best-ranked shadow with a count of 1, else `None` when the frame shows no shadow.
         """
-        anchor = self._anchor
         if not fishes:
-            if anchor is not None:
-                if anchor[4] >= 1:
-                    self.clear_anchor()
-                else:
-                    anchor[4] += 1
+            for track in self._tracks:
+                track[4] += 1
+            self._tracks = [t for t in self._tracks if t[4] < 2]
+            if not self._tracks:
+                self.unconfirmed_frames = 0
             return None
-        if anchor is not None:
-            ax, ay, seen_at = anchor[0], anchor[1], anchor[2]
-            gate = max(95.0, min(175.0, 70.0 + 260.0 * max(0.0, now - seen_at)))
-            gate += self.YAW_SPREAD_PER_COUNT * self._player_dist(ax, ay) * anchor[5]
-            nearest = min(fishes, key=lambda f: float(np.hypot(f.cx - ax, f.cy - ay)))
-            if float(np.hypot(nearest.cx - ax, nearest.cy - ay)) <= gate:
-                hits = int(anchor[3]) + 1
-                self._anchor = [nearest.cx, nearest.cy, now, float(hits), 0.0, 0.0]
-                self.restarts = 0
-                return (nearest, hits)
-            self.restarts += 1
-        first = fishes[0]
-        self._anchor = [first.cx, first.cy, now, 1.0, 0.0, 0.0]
-        return (first, 1)
+
+        matched: set[int] = set()
+        next_tracks: list[list[float]] = []
+        seen: list[tuple[FishShadow, int]] = []
+        for fish in fishes:
+            best_idx: int | None = None
+            best_d = float("inf")
+            for idx, track in enumerate(self._tracks):
+                if idx in matched:
+                    continue
+                gate = max(95.0, min(175.0, 70.0 + 260.0 * max(0.0, now - track[2])))
+                gate += self.YAW_SPREAD_PER_COUNT * self._player_dist(track[0], track[1]) * track[5]
+                d = float(np.hypot(fish.cx - track[0], fish.cy - track[1]))
+                if d <= gate and d < best_d:
+                    best_idx, best_d = idx, d
+            hits = 1
+            if best_idx is not None:
+                matched.add(best_idx)
+                hits = int(self._tracks[best_idx][3]) + 1
+            next_tracks.append([fish.cx, fish.cy, now, float(hits), 0.0, 0.0])
+            seen.append((fish, hits))
+        for idx, track in enumerate(self._tracks):
+            if idx in matched:
+                continue
+            track[4] += 1
+            if track[4] < 2:
+                next_tracks.append(track)
+        self._tracks = next_tracks
+
+        for fish, hits in seen:
+            if hits >= 2:
+                self.unconfirmed_frames = 0
+                return (fish, hits)
+        self.unconfirmed_frames += 1
+        return seen[0]
 
 
 @dataclass(frozen=True)
@@ -1930,22 +1977,14 @@ def detect_fish_shadows(
                     )
                 )
 
-    # Attach gold rims to the fish body they outline. A rim belongs to a body when its centroid
-    # is within 55 px of the body centroid, or lies inside the body's (dilated) bounding box for
-    # single-fish sized bodies, so a partially visible rim at the head or tail of a long fish is
-    # not lost. Rims too faint to stand alone (< 40 px) still upgrade a matching body.
+    # Attach gold rims to the fish body they outline (rim centroid within 55 px of the body
+    # centroid). Rims too faint to stand alone (< 40 px) still upgrade a matching body.
     for g_cx, g_cy, g_px, g_peak, g_box in gold_blobs:
         merged = False
         for idx, existing in enumerate(candidates):
-            ex0, ey0, ebw, ebh = existing.box
-            near = float(np.hypot(existing.cx - g_cx, existing.cy - g_cy)) <= 55.0
-            inside = (
-                max(ebw, ebh) <= 160
-                and ex0 <= g_cx <= ex0 + ebw
-                and ey0 <= g_cy <= ey0 + ebh
-            )
-            if not (near or inside):
+            if float(np.hypot(existing.cx - g_cx, existing.cy - g_cy)) > 55.0:
                 continue
+            ex0, ey0, ebw, ebh = existing.box
             gx0, gy0, gbw, gbh = g_box
             nx0 = min(ex0, gx0)
             ny0 = min(ey0, gy0)
