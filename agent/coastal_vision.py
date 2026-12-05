@@ -132,6 +132,156 @@ def select_fish_shadows(
     return gold + normal
 
 
+def ready_fish_shadows(
+    castable: list[FishShadow],
+    target_quality: str = "all",
+) -> list[FishShadow]:
+    """Keep the castable shadows that are already close enough to stop and cast at.
+
+    A shadow still far ahead near the top of the screen (`cy < 180` and more than 400 px
+    away) is approached by walking first. It must not hide a nearer shadow ranked behind
+    it, except under `"gold_priority"` where a far gold shadow is deliberately walked up to.
+    """
+    ready = [f for f in castable if f.cy >= 180.0 or f.dist_to_player <= 400.0]
+    if (
+        normalize_fish_target_quality(target_quality) == "gold_priority"
+        and castable
+        and castable[0].is_gold
+        and castable[0] not in ready
+    ):
+        return []
+    return ready
+
+
+class FishSightingTracker:
+    """Position memory for patrol fish sightings on the walking top-down camera.
+
+    Two jobs that a bare frame counter cannot do:
+    1. **Same-place confirmation**: a shadow only counts as re-seen when the next frame
+       shows a shadow near where the previous one was, so wave glints and foam flicker
+       popping up at unrelated places never add up to a confirmed fish.
+    2. **Rejected-spot memory**: a spot proven not to hold a catchable fish is ignored on
+       its own for a while, drifting down-screen with the walk, instead of blanking fish
+       detection over the whole sea.
+
+    The walk scrolls shore scenery down-screen at roughly 34..55 px/s. Camera yaw rotates
+    the scene around the player by an amount that depends on the game's sensitivity, so yaw
+    only widens the matching radius; a spot that became too uncertain is forgotten.
+    """
+
+    WALK_SCROLL_PX_S = 45.0
+    WALK_SCROLL_SPREAD_PX_S = 14.0
+    YAW_SPREAD_PER_COUNT = 0.004  # px of uncertainty per mouse count, per px from the player
+    MAX_REJECT_RADIUS = 260.0
+
+    def __init__(self, player_xy: tuple[float, float] = PLAYER_SCREEN_CENTER) -> None:
+        self._player_xy = player_xy
+        # Anchor being confirmed: [x, y, seen_at, hits, misses, abs_yaw_counts].
+        self._anchor: list[float] | None = None
+        # Rejected spots: [x, y, base_radius, expires_at, walk_time_at, net_yaw_counts].
+        self._rejected: list[list[float]] = []
+        # Consecutive sightings that showed up somewhere else instead of confirming the anchor.
+        self.restarts: int = 0
+
+    def _player_dist(self, x: float, y: float) -> float:
+        return float(np.hypot(x - self._player_xy[0], y - self._player_xy[1]))
+
+    def reset(self) -> None:
+        """Forget everything (camera turned around or re-pitched: screen positions are stale)."""
+        self._anchor = None
+        self._rejected.clear()
+        self.restarts = 0
+
+    def clear_anchor(self) -> None:
+        self._anchor = None
+        self.restarts = 0
+
+    def note_yaw(self, dx: int) -> None:
+        """Record a patrol steering yaw so remembered positions loosen accordingly."""
+        if self._anchor is not None:
+            self._anchor[5] += abs(float(dx))
+        for spot in self._rejected:
+            spot[5] += float(dx)
+
+    def reject(
+        self,
+        x: float,
+        y: float,
+        *,
+        now: float,
+        walk_time: float,
+        ttl_s: float,
+        radius: float = 95.0,
+    ) -> None:
+        """Ignore shadows around `(x, y)` for `ttl_s` seconds."""
+        if ttl_s <= 0.0:
+            return
+        self._rejected.append([float(x), float(y), float(radius), now + ttl_s, float(walk_time), 0.0])
+
+    def filter_rejected(
+        self,
+        fishes: list[FishShadow],
+        *,
+        now: float,
+        walk_time: float,
+    ) -> list[FishShadow]:
+        """Drop shadows lying on a still-remembered rejected spot."""
+        zones: list[tuple[float, float, float]] = []
+        kept_spots: list[list[float]] = []
+        for spot in self._rejected:
+            x, y, base_r, expires_at, walk_at, net_yaw = spot
+            if now >= expires_at:
+                continue
+            walked = max(0.0, walk_time - walk_at)
+            radius = (
+                base_r
+                + self.WALK_SCROLL_SPREAD_PX_S * walked
+                + self.YAW_SPREAD_PER_COUNT * self._player_dist(x, y) * abs(net_yaw)
+            )
+            if radius > self.MAX_REJECT_RADIUS:
+                continue
+            kept_spots.append(spot)
+            zones.append((x, y + self.WALK_SCROLL_PX_S * walked, radius))
+        self._rejected = kept_spots
+        if not zones:
+            return list(fishes)
+        return [
+            f
+            for f in fishes
+            if all(float(np.hypot(f.cx - zx, f.cy - zy)) > zr for zx, zy, zr in zones)
+        ]
+
+    def observe(self, fishes: list[FishShadow], now: float) -> tuple[FishShadow, int] | None:
+        """Feed this frame's ready shadows; return `(shadow, consecutive same-place sightings)`.
+
+        Tolerates a single empty frame (surf briefly covering the fish) without losing count.
+        `restarts` counts sightings in a row that appeared elsewhere instead of confirming,
+        which is how flickering glints look; the caller uses it to keep walking through them.
+        """
+        anchor = self._anchor
+        if not fishes:
+            if anchor is not None:
+                if anchor[4] >= 1:
+                    self.clear_anchor()
+                else:
+                    anchor[4] += 1
+            return None
+        if anchor is not None:
+            ax, ay, seen_at = anchor[0], anchor[1], anchor[2]
+            gate = max(95.0, min(175.0, 70.0 + 260.0 * max(0.0, now - seen_at)))
+            gate += self.YAW_SPREAD_PER_COUNT * self._player_dist(ax, ay) * anchor[5]
+            nearest = min(fishes, key=lambda f: float(np.hypot(f.cx - ax, f.cy - ay)))
+            if float(np.hypot(nearest.cx - ax, nearest.cy - ay)) <= gate:
+                hits = int(anchor[3]) + 1
+                self._anchor = [nearest.cx, nearest.cy, now, float(hits), 0.0, 0.0]
+                self.restarts = 0
+                return (nearest, hits)
+            self.restarts += 1
+        first = fishes[0]
+        self._anchor = [first.cx, first.cy, now, 1.0, 0.0, 0.0]
+        return (first, 1)
+
+
 @dataclass(frozen=True)
 class ShoreFeatures:
     """Rotation- and translation-invariant ORB features on static shore scenery."""
@@ -1503,6 +1653,7 @@ def detect_fish_shadows(
         & (gb_diff >= 18.0 * s_gold)
     ).astype(np.uint8) * 255
 
+    gold_blobs: list[tuple[float, float, int, float, tuple[int, int, int, int]]] = []
     if int(np.count_nonzero(gold_px)) >= 12:
         gold_grouped = cv2.dilate(
             gold_px, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (19, 19))
@@ -1537,43 +1688,9 @@ def detect_fish_shadows(
             if float(np.median(rb_diff[rys, rxs])) > -18.0:
                 continue
 
-            # Merge with an overlapping dark-body fish shadow if both interior and gold rim matched.
-            merged = False
-            for idx, existing in enumerate(candidates):
-                if float(np.hypot(existing.cx - cx, existing.cy - cy)) <= 55.0:
-                    ex0, ey0, ebw, ebh = existing.box
-                    nx0 = min(ex0, int(x))
-                    ny0 = min(ey0, int(y))
-                    nx1 = max(ex0 + ebw, int(x + bw))
-                    ny1 = max(ey0 + ebh, int(y + bh))
-                    candidates[idx] = FishShadow(
-                        cx=existing.cx,
-                        cy=existing.cy,
-                        area_px=existing.area_px + raw_px,
-                        peak_contrast=max(existing.peak_contrast, peak_gold),
-                        box=(nx0, ny0, nx1 - nx0, ny1 - ny0),
-                        dist_to_player=existing.dist_to_player,
-                        is_gold=True,
-                        source=existing.source,
-                    )
-                    merged = True
-                    break
-            if not merged:
-                if raw_px < 40:
-                    continue
-                dist = float(np.hypot(cx - px0, cy - py0))
-                candidates.append(
-                    FishShadow(
-                        cx=cx,
-                        cy=cy,
-                        area_px=raw_px,
-                        peak_contrast=peak_gold,
-                        box=(int(x), int(y), int(bw), int(bh)),
-                        dist_to_player=dist,
-                        is_gold=True,
-                        source="gold",
-                    )
-                )
+            # Defer merging until every body branch (primary / day / dusk / night-rim) has run,
+            # so a rim around a dusk- or night-detected body still marks that fish as gold.
+            gold_blobs.append((cx, cy, raw_px, peak_gold, (int(x), int(y), int(bw), int(bh))))
 
     # Secondary branch C: dusk/sunset cool-chroma & plum-contrast fish silhouettes in warm-reflected water.
     # Under dusk/sunset lighting, red/magenta sky reflection mutes the ocean surface
@@ -1812,6 +1929,54 @@ def detect_fish_shadows(
                         source="night_rim",
                     )
                 )
+
+    # Attach gold rims to the fish body they outline. A rim belongs to a body when its centroid
+    # is within 55 px of the body centroid, or lies inside the body's (dilated) bounding box for
+    # single-fish sized bodies, so a partially visible rim at the head or tail of a long fish is
+    # not lost. Rims too faint to stand alone (< 40 px) still upgrade a matching body.
+    for g_cx, g_cy, g_px, g_peak, g_box in gold_blobs:
+        merged = False
+        for idx, existing in enumerate(candidates):
+            ex0, ey0, ebw, ebh = existing.box
+            near = float(np.hypot(existing.cx - g_cx, existing.cy - g_cy)) <= 55.0
+            inside = (
+                max(ebw, ebh) <= 160
+                and ex0 <= g_cx <= ex0 + ebw
+                and ey0 <= g_cy <= ey0 + ebh
+            )
+            if not (near or inside):
+                continue
+            gx0, gy0, gbw, gbh = g_box
+            nx0 = min(ex0, gx0)
+            ny0 = min(ey0, gy0)
+            nx1 = max(ex0 + ebw, gx0 + gbw)
+            ny1 = max(ey0 + ebh, gy0 + gbh)
+            candidates[idx] = FishShadow(
+                cx=existing.cx,
+                cy=existing.cy,
+                area_px=existing.area_px + g_px,
+                peak_contrast=max(existing.peak_contrast, g_peak),
+                box=(nx0, ny0, nx1 - nx0, ny1 - ny0),
+                dist_to_player=existing.dist_to_player,
+                is_gold=True,
+                source=existing.source,
+            )
+            merged = True
+            break
+        if merged or g_px < 40:
+            continue
+        candidates.append(
+            FishShadow(
+                cx=g_cx,
+                cy=g_cy,
+                area_px=g_px,
+                peak_contrast=g_peak,
+                box=g_box,
+                dist_to_player=float(np.hypot(g_cx - px0, g_cy - py0)),
+                is_gold=True,
+                source="gold",
+            )
+        )
 
     # Prefer closer, well-positioned targets within castable range.
     candidates.sort(key=lambda c: c.dist_to_player - min(c.area_px, 1800) * 0.04)

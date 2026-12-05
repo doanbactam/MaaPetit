@@ -1651,5 +1651,302 @@ class TestCoastalEndRecoveryAndNavigation(unittest.TestCase):
         self.assertEqual(len(moves), 3)
 
 
+class TestCoastalFishSightingMemory(unittest.TestCase):
+    def test_gold_rim_marks_dusk_and_night_bodies_at_body_center(self) -> None:
+        if not hasattr(cv_mod.cv2, "cvtColor"):
+            self.skipTest("requires real OpenCV runtime")
+
+        def dusk(arc_deg: int) -> np.ndarray:
+            frame = np.zeros((720, 1280, 3), dtype=np.uint8)
+            frame[:, :360] = (68, 62, 138)
+            frame[:, 360:430] = (145, 118, 138)
+            frame[:, 430:560] = (62, 92, 48)
+            frame[:, 560:] = (64, 52, 46)
+            cv_mod.cv2.ellipse(frame, (920, 300), (36, 16), 0, 0, 360, (74, 56, 36), -1)
+            if arc_deg:
+                cv_mod.cv2.ellipse(frame, (920, 300), (42, 22), 0, 200, 200 + arc_deg, (150, 215, 200), 2)
+            return frame
+
+        def night(arc_deg: int) -> np.ndarray:
+            frame = np.zeros((720, 1280, 3), dtype=np.uint8)
+            frame[:, :] = (80, 52, 14)
+            cv_mod.cv2.ellipse(frame, (820, 300), (28, 12), 0, 0, 360, (108, 76, 22), 4)
+            if arc_deg:
+                cv_mod.cv2.ellipse(frame, (820, 300), (34, 18), 0, 200, 200 + arc_deg, (165, 224, 204), 2)
+            return frame
+
+        for label, build, body_xy, body_source in (
+            ("dusk", dusk, (920.0, 300.0), "dusk_chroma"),
+            ("night", night, (820.0, 300.0), "night_rim"),
+        ):
+            # No rim: an ordinary fish stays ordinary.
+            plain = build(0)
+            fishes = cv_mod.detect_fish_shadows(plain, ocean_mask=cv_mod.segment_open_ocean(plain))
+            self.assertEqual(len(fishes), 1, f"{label}: {fishes}")
+            self.assertFalse(fishes[0].is_gold, f"{label}: {fishes}")
+
+            # Faint rim (too small to stand alone) and partial rim (off to one side of the body):
+            # both must upgrade the detected body to gold and keep the aim point on the body.
+            for arc in (20, 60):
+                rimmed = build(arc)
+                fishes = cv_mod.detect_fish_shadows(rimmed, ocean_mask=cv_mod.segment_open_ocean(rimmed))
+                self.assertEqual(len(fishes), 1, f"{label} arc={arc}: {fishes}")
+                self.assertTrue(fishes[0].is_gold, f"{label} arc={arc}: {fishes}")
+                self.assertEqual(fishes[0].source, body_source)
+                self.assertAlmostEqual(fishes[0].cx, body_xy[0], delta=10.0)
+                self.assertAlmostEqual(fishes[0].cy, body_xy[1], delta=10.0)
+
+    def test_ready_fish_shadows_does_not_let_far_shadow_hide_near_one(self) -> None:
+        far_ahead = _fish(700, 150, dist=470)
+        near = _fish(520, 330, dist=420)
+        self.assertEqual(cv_mod.ready_fish_shadows([far_ahead, near], "all"), [near])
+        self.assertEqual(cv_mod.ready_fish_shadows([far_ahead], "all"), [])
+        # A far shadow within 400 px is castable even near the top of the screen.
+        close_top = _fish(660, 160, dist=300)
+        self.assertEqual(cv_mod.ready_fish_shadows([close_top], "all"), [close_top])
+        # gold_priority deliberately walks up to a far gold shadow instead of settling for a near ordinary one.
+        far_gold = _fish(700, 150, dist=470, is_gold=True)
+        self.assertEqual(cv_mod.ready_fish_shadows([far_gold, near], "gold_priority"), [])
+        self.assertEqual(cv_mod.ready_fish_shadows([far_gold, near], "all"), [near])
+
+    def test_sighting_tracker_confirms_only_same_place_and_tolerates_one_gap(self) -> None:
+        tracker = cv_mod.FishSightingTracker()
+        fish = _fish(500, 300, dist=180)
+
+        # Same fish drifting a little between two frames -> confirmed on the second.
+        self.assertEqual(tracker.observe([fish], 10.0), (fish, 1))
+        moved = _fish(520, 306, dist=170)
+        self.assertEqual(tracker.observe([moved], 10.2), (moved, 2))
+
+        # Glints hopping between unrelated places never reach a second sighting.
+        tracker.clear_anchor()
+        hops = [_fish(300, 200, dist=400), _fish(900, 480, dist=270), _fish(420, 520, dist=240)]
+        for i, glint in enumerate(hops):
+            res = tracker.observe([glint], 20.0 + 0.2 * i)
+            self.assertEqual(res, (glint, 1))
+        self.assertEqual(tracker.restarts, 2)
+
+        # The anchored fish is followed even when another shadow is ranked first.
+        tracker.clear_anchor()
+        other = _fish(900, 250, dist=310)
+        self.assertEqual(tracker.observe([fish], 30.0), (fish, 1))
+        self.assertEqual(tracker.observe([other, moved], 30.2), (moved, 2))
+        self.assertEqual(tracker.restarts, 0)
+
+        # One empty frame (surf over the fish) keeps the count; two in a row drop it.
+        tracker.clear_anchor()
+        self.assertEqual(tracker.observe([fish], 40.0), (fish, 1))
+        self.assertIsNone(tracker.observe([], 40.2))
+        self.assertEqual(tracker.observe([moved], 40.4), (moved, 2))
+        tracker.clear_anchor()
+        self.assertEqual(tracker.observe([fish], 50.0), (fish, 1))
+        self.assertIsNone(tracker.observe([], 50.2))
+        self.assertIsNone(tracker.observe([], 50.4))
+        self.assertEqual(tracker.observe([moved], 50.6), (moved, 1))
+
+        # Steering yaw between frames rotates the scene, so the match radius loosens with it.
+        tracker.clear_anchor()
+        far_fish = _fish(240, 300, dist=418)
+        swung = _fish(240, 440, dist=400)
+        self.assertEqual(tracker.observe([far_fish], 60.0), (far_fish, 1))
+        self.assertEqual(tracker.observe([swung], 60.1), (swung, 1))
+        tracker.clear_anchor()
+        self.assertEqual(tracker.observe([far_fish], 61.0), (far_fish, 1))
+        tracker.note_yaw(-90)
+        self.assertEqual(tracker.observe([swung], 61.1), (swung, 2))
+
+    def test_sighting_tracker_ignores_only_the_rejected_spot(self) -> None:
+        tracker = cv_mod.FishSightingTracker()
+        false_spot = _fish(500, 300, dist=180)
+        real_fish = _fish(820, 260, dist=240)
+
+        tracker.reject(500, 300, now=100.0, walk_time=20.0, ttl_s=6.0, radius=120.0)
+        # Right after the cancel: only the rejected spot is ignored, the other fish stays castable.
+        self.assertEqual(
+            tracker.filter_rejected([false_spot, real_fish], now=100.1, walk_time=20.0),
+            [real_fish],
+        )
+        # While walking, the rejected spot scrolls down-screen (~45 px/s) and stays ignored there.
+        scrolled = _fish(505, 300 + 45 * 3, dist=190)
+        self.assertEqual(
+            tracker.filter_rejected([scrolled, real_fish], now=103.5, walk_time=23.0),
+            [real_fish],
+        )
+        # A new shadow well ahead of the scrolled-away spot is not suppressed.
+        fresh_ahead = _fish(500, 160, dist=295)
+        self.assertEqual(
+            tracker.filter_rejected([fresh_ahead], now=103.5, walk_time=23.0),
+            [fresh_ahead],
+        )
+        # The memory expires.
+        self.assertEqual(
+            tracker.filter_rejected([scrolled], now=106.5, walk_time=23.0),
+            [scrolled],
+        )
+
+        # A large net steering yaw makes the remembered position unreliable -> forgotten.
+        tracker.reject(300, 300, now=200.0, walk_time=30.0, ttl_s=6.0, radius=120.0)
+        at_spot = _fish(300, 300, dist=360)
+        tracker.note_yaw(40)
+        tracker.note_yaw(-40)
+        self.assertEqual(tracker.filter_rejected([at_spot], now=200.5, walk_time=30.0), [])
+        tracker.note_yaw(130)
+        self.assertEqual(tracker.filter_rejected([at_spot], now=200.6, walk_time=30.0), [at_spot])
+
+        # Turning around invalidates every remembered screen position.
+        tracker.reject(500, 300, now=300.0, walk_time=40.0, ttl_s=6.0)
+        tracker.reset()
+        self.assertEqual(tracker.filter_rejected([false_spot], now=300.1, walk_time=40.0), [false_spot])
+
+        # Zero TTL (transient reticle loss) records nothing.
+        tracker.reject(500, 300, now=400.0, walk_time=50.0, ttl_s=cf_mod._cancel_spot_ttl_s("no_reticle"))
+        self.assertEqual(tracker.filter_rejected([false_spot], now=400.1, walk_time=50.0), [false_spot])
+        self.assertEqual(cf_mod._cancel_spot_ttl_s("on_target_miss"), 6.0)
+        self.assertEqual(cf_mod._cancel_spot_ttl_s("out_of_range"), 5.0)
+        self.assertEqual(cf_mod._cancel_spot_ttl_s("timeout"), 3.0)
+
+    def test_verify_fish_multi_angle_requires_shadow_to_persist_in_place(self) -> None:
+        action = cf_mod.CoastalFishingAction()
+        rt = SimpleNamespace(
+            stopped=False,
+            controller=object(),
+            sleep=lambda _s: None,
+            capture=lambda: np.zeros((720, 1280, 3), dtype=np.uint8),
+        )
+        adapter = SimpleNamespace(check=lambda: None)
+        patrol = _fish(500, 300, dist=185)
+        settled = _fish(512, 304, dist=175)
+        after_yaw = _fish(470, 322, dist=195)
+        elsewhere = _fish(980, 250, dist=380)
+        moves: list[tuple[int, int]] = []
+
+        def verify(frames: list[list[FishShadow]], **kw):
+            moves.clear()
+            with (
+                patch.object(cf_mod, "relative_camera", side_effect=lambda _c, dx, dy: (moves.append((dx, dy)), True)[1]),
+                patch.object(cf_mod, "detect_fish_shadows", side_effect=frames),
+            ):
+                return action._verify_fish_multi_angle(rt, adapter, "left", **kw)
+
+        # The same shadow seen before and after the yaw, slightly shifted -> confirmed.
+        fish, yaw = verify([[settled], [after_yaw]], expect_xy=(patrol.cx, patrol.cy))
+        self.assertIs(fish, after_yaw)
+        self.assertEqual(yaw, -65)
+
+        # The patrol shadow is gone on the settled frame; an unrelated shadow elsewhere must not
+        # stand in for it (no camera move at all).
+        fish, yaw = verify([[elsewhere]], expect_xy=(patrol.cx, patrol.cy))
+        self.assertIsNone(fish)
+        self.assertEqual(moves, [])
+
+        # After the yaw only an unrelated shadow far away is visible (also on the retry frame):
+        # rejected and the original yaw restored.
+        fish, yaw = verify([[settled], [elsewhere], [elsewhere]], expect_xy=(patrol.cx, patrol.cy))
+        self.assertIsNone(fish)
+        self.assertEqual(yaw, 0)
+        self.assertEqual(moves, [(-65, 0), (65, 0)])
+
+        # With several settled shadows, the one that persists is picked, not just the first ranked.
+        fish, yaw = verify([[elsewhere, settled], [after_yaw]])
+        self.assertIs(fish, after_yaw)
+
+    def test_patrol_casts_at_other_fish_right_after_a_confirmed_false_spot(self) -> None:
+        # A false spot sits nearest to the player (ranked first on every frame) next to a real
+        # fish. After the reticle proves the false spot is not a fish, the patrol must go for
+        # the real fish straight away instead of pausing all detection and re-aiming at the
+        # false spot again.
+        false_spot = _fish(500, 300, dist=185)
+        real_fish = _fish(820, 260, dist=240)
+        frame = np.zeros((720, 1280, 3), dtype=np.uint8)
+        clock = {"t": 0.0}
+        scans = iter([[false_spot], [false_spot]])
+        aims: list[tuple[FishShadow, float]] = []
+
+        class _Runtime:
+            stopped = False
+            controller = object()
+
+            def __init__(self, _context) -> None:
+                pass
+
+            def log(self, *_a, **_kw) -> None:
+                pass
+
+            def capture(self):
+                return frame
+
+            def sleep(self, seconds: float) -> None:
+                clock["t"] += seconds
+
+            def find_text(self, *_a, **_kw):
+                return None
+
+            def press_key(self, *_a, **_kw) -> None:
+                pass
+
+            def _foreground_input(self):
+                return SimpleNamespace(
+                    bindings={"forward": "W"},
+                    check=lambda: None,
+                    _up=lambda _b: None,
+                    _down=lambda _b: None,
+                    release=lambda: None,
+                )
+
+        def fake_detect(_frame, **_kw):
+            clock["t"] += 0.5
+            return next(scans, [false_spot, real_fish])
+
+        def fake_aim(_rt, _adapter, _coastal, _fvision, **kw):
+            target = kw["initial_target"]
+            aims.append((target, clock["t"]))
+            if target is false_spot:
+                return cv_mod.AimResult(
+                    "cancelled", frame, (500, 300), cancel_reason="on_target_miss", target_source="primary"
+                )
+            return cv_mod.AimResult("hit_cast", frame, (int(target.cx), int(target.cy)), target_source="primary")
+
+        def fake_verify(_self, _rt, _adapter, _side, **kw):
+            ex, ey = kw["expect_xy"]
+            return (min((false_spot, real_fish), key=lambda f: abs(f.cx - ex) + abs(f.cy - ey)), 0)
+
+        coast = cv_mod.CoastlineState("left", 0.4, 500.0, 500.0, 0.0, 10, 10, True)
+        action = cf_mod.CoastalFishingAction()
+        argv = SimpleNamespace(custom_action_param='{"max_catches": 1}')
+        with (
+            patch.object(cf_mod, "Runtime", _Runtime),
+            patch.object(cf_mod, "FishingVision", lambda: SimpleNamespace(bite_ready=True, tool_tab_ready=False)),
+            patch.object(cf_mod, "CoastalVision", lambda: SimpleNamespace(reticle_ready=True)),
+            patch.object(cf_mod, "DialogueDetector", lambda: SimpleNamespace(detect=lambda _f: None)),
+            patch.object(cf_mod, "FoodVision", lambda: SimpleNamespace(ready=False)),
+            patch.object(
+                cf_mod,
+                "CoastalSampleCollector",
+                lambda: SimpleNamespace(submit=lambda *a, **kw: None, maybe_capture_lighting_shift=lambda _f: None),
+            ),
+            patch.object(cf_mod, "ensure_fishing_rod_equipped", lambda *a, **kw: True),
+            patch.object(cf_mod, "relative_camera", lambda *a, **kw: True),
+            patch.object(cf_mod, "segment_open_ocean", lambda *a, **kw: np.full((720, 1280), 255, dtype=np.uint8)),
+            patch.object(cf_mod, "detect_ocean_side", lambda *a, **kw: "left"),
+            patch.object(cf_mod, "detect_fish_shadows", fake_detect),
+            patch.object(cf_mod, "analyze_coastline", lambda *a, **kw: coast),
+            patch.object(cf_mod, "aim_and_cast_reticle", fake_aim),
+            patch.object(cf_mod, "extract_shore_features", lambda *a, **kw: cv_mod.ShoreFeatures((), None)),
+            patch.object(cf_mod, "coastal_scene_motion", lambda *a, **kw: 9.0),
+            patch.object(cf_mod.task_time, "monotonic", lambda: clock["t"]),
+            patch.object(cf_mod.CoastalFishingAction, "_ensure_stamina", lambda _s, _rt, _ad, _fv, fr, **kw: (True, 0, fr)),
+            patch.object(cf_mod.CoastalFishingAction, "_verify_fish_multi_angle", fake_verify),
+            patch.object(cf_mod.CoastalFishingAction, "_finish_cast_and_reel", lambda _s, *a, **kw: ("caught", 0)),
+            patch("telemetry.record_task_metrics", lambda **kw: None),
+        ):
+            # Call the undecorated action body (the registration wrapper needs a live task session).
+            result = cf_mod.CoastalFishingAction.run.__wrapped__(action, SimpleNamespace(), argv)
+
+        self.assertTrue(result)
+        self.assertEqual([target for target, _ in aims], [false_spot, real_fish])
+        # The real fish is cast at well inside the old 1.5 s blanket pause plus re-confirmation.
+        self.assertLess(aims[1][1] - aims[0][1], 2.0)
+
+
 if __name__ == "__main__":
     unittest.main()
