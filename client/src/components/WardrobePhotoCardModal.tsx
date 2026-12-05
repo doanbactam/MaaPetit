@@ -194,7 +194,7 @@ export function WardrobePhotoCardModal({ open, onClose, outfit, match, catalog, 
 
   return (
     <ModalPortal>
-      <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-xs" onClick={onClose}>
+      <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4" onClick={onClose}>
         <div ref={panelRef} role="dialog" aria-modal="true" aria-label="生成穿搭与相册分享卡"
           className="w-full max-w-3xl rounded-2xl border border-border bg-bg-secondary p-5 text-text-primary shadow-xl"
           onClick={(e) => e.stopPropagation()}>

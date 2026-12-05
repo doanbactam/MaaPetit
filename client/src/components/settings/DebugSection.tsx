@@ -5,6 +5,7 @@ import { invoke } from '@tauri-apps/api/core';
 import { toast } from 'sonner';
 
 import { useAppStore } from '@/stores/appStore';
+import { useShallow } from 'zustand/react/shallow';
 import { maaService } from '@/services/maaService';
 import { getCurrentLogFileName, loggers } from '@/utils/logger';
 import { useExplorationStore } from '@/services/explorationService';
@@ -30,7 +31,23 @@ export function DebugSection() {
     instances,
     logRetentionDays,
     setLogRetentionDays,
-  } = useAppStore();
+  } = useAppStore(
+    useShallow((state) => ({
+      projectInterface: state.projectInterface,
+      dataPath: state.dataPath,
+      devMode: state.devMode,
+      setDevMode: state.setDevMode,
+      saveDraw: state.saveDraw,
+      setSaveDraw: state.setSaveDraw,
+      tcpCompatMode: state.tcpCompatMode,
+      setTcpCompatMode: state.setTcpCompatMode,
+      backendOS: state.backendOS,
+      backendArch: state.backendArch,
+      instances: state.instances,
+      logRetentionDays: state.logRetentionDays,
+      setLogRetentionDays: state.setLogRetentionDays,
+    })),
+  );
   const explorationEnabled = useExplorationStore((state) => state.enabled);
   const [confirmClearLogs, setConfirmClearLogs] = useState(false);
   const [clearingLogs, setClearingLogs] = useState(false);

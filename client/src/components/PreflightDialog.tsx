@@ -11,7 +11,7 @@ export function PreflightDialog({ issues, onCancel, onContinue }: {
   const panelRef = useRef<HTMLDivElement>(null);
   useModalFocusTrap({ containerRef: panelRef, onEscape: onCancel });
   return <ModalPortal>
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4 backdrop-blur-sm">
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 p-4">
       <div ref={panelRef} role="dialog" aria-modal="true" aria-labelledby="preflight-title"
         className="flex max-h-[80vh] w-full max-w-md flex-col rounded-xl border border-border bg-bg-secondary shadow-xl">
         <h2 id="preflight-title" className="flex items-center gap-2 border-b border-border px-5 py-3.5 text-base font-semibold text-text-primary">

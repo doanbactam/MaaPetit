@@ -96,7 +96,7 @@ export function FirstRunSetup() {
   const blocked = step === 0 && !accepted;
 
   return <ModalPortal>
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-sm">
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4">
       <div ref={panelRef} role="dialog" aria-modal="true" aria-labelledby="first-run-title"
         className="flex max-h-[85vh] w-full max-w-lg flex-col rounded-2xl bg-bg-secondary shadow-2xl">
         <div className="flex items-center gap-2 border-b border-border px-6 py-4">

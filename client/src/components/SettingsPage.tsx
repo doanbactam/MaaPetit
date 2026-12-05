@@ -19,6 +19,7 @@ import clsx from 'clsx';
 import { useIsMobile } from '@/hooks/useIsMobile';
 
 import { useAppStore } from '@/stores/appStore';
+import { useShallow } from 'zustand/react/shallow';
 import { getInterfaceLangKey } from '@/i18n';
 import type { CustomAccent } from '@/themes';
 import type { InterfaceSettingSection, ProjectInterface } from '@/types/interface';
@@ -94,7 +95,11 @@ function TaskSettingsSection({
   projectInterface: ProjectInterface | null;
 }) {
   const { t } = useTranslation();
-  const { basePath } = useAppStore();
+  const { basePath } = useAppStore(
+    useShallow((state) => ({
+      basePath: state.basePath,
+    })),
+  );
   const [expanded, setExpanded] = useState(section.default_expand ?? true);
   const optionKeys = section.option || [];
   const availableOptionKeys = optionKeys.filter((key) => !!projectInterface?.option?.[key]);
@@ -161,7 +166,21 @@ export function SettingsPage({ onClose }: SettingsPageProps) {
     language,
     settingsTargetSection,
     setSettingsTargetSection,
-  } = useAppStore();
+  } = useAppStore(
+    useShallow((state) => ({
+      setCurrentPage: state.setCurrentPage,
+      projectInterface: state.projectInterface,
+      customAccents: state.customAccents,
+      addCustomAccent: state.addCustomAccent,
+      updateCustomAccent: state.updateCustomAccent,
+      removeCustomAccent: state.removeCustomAccent,
+      confirmBeforeDelete: state.confirmBeforeDelete,
+      interfaceTranslations: state.interfaceTranslations,
+      language: state.language,
+      settingsTargetSection: state.settingsTargetSection,
+      setSettingsTargetSection: state.setSettingsTargetSection,
+    })),
+  );
 
   // 自定义强调色编辑状态
   const [isAccentModalOpen, setIsAccentModalOpen] = useState(false);

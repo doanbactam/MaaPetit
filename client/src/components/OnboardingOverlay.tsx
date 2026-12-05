@@ -1,6 +1,7 @@
 import { useEffect, useRef, useCallback, useMemo } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useAppStore } from '@/stores/appStore';
+import { useShallow } from 'zustand/react/shallow';
 import { loggers } from '@/utils/logger';
 import { isDebugVersion } from '@/services/updateService';
 import type {
@@ -49,8 +50,14 @@ function hasActiveModal(): boolean {
  */
 export function OnboardingOverlay() {
   const { t } = useTranslation();
-  const { onboardingCompleted, setOnboardingCompleted, setShowAddTaskPanel, projectInterface } =
-    useAppStore();
+  const { onboardingCompleted, setOnboardingCompleted, setShowAddTaskPanel, projectInterface } = useAppStore(
+    useShallow((state) => ({
+      onboardingCompleted: state.onboardingCompleted,
+      setOnboardingCompleted: state.setOnboardingCompleted,
+      setShowAddTaskPanel: state.setShowAddTaskPanel,
+      projectInterface: state.projectInterface,
+    })),
+  );
 
   const isDevMode = useMemo(
     () => import.meta.env.DEV || isDebugVersion(projectInterface?.version),

@@ -280,38 +280,55 @@ body {
   transform-origin: top center;
 }
 
-/* Task running indicator pulse animation with glow */
+/* Task running indicator pulse：只动画 opacity（GPU 合成），
+   不再逐帧重绘 box-shadow，任务运行期间不会持续占用主线程绘制。 */
 @keyframes taskRunningPulse {
   0%,
   100% {
     opacity: 1;
-    box-shadow: 0 0 8px 1px var(--color-accent);
   }
   50% {
-    opacity: 0.6;
-    box-shadow: 0 0 4px 0 var(--color-accent);
+    opacity: 0.55;
   }
 }
 
 .task-running-indicator {
+  box-shadow: 0 0 6px 0 var(--color-accent);
   animation: taskRunningPulse 3s ease-in-out infinite;
 }
 
-/* Running task card border breathing animation */
+/* Running task card：静态描边 + 伪元素光晕淡入淡出（仅 opacity 动画） */
 @keyframes taskCardBreathing {
   0%,
   100% {
-    border-color: var(--color-accent);
-    box-shadow: 0 0 8px 0 color-mix(in srgb, var(--color-accent) 40%, transparent);
+    opacity: 1;
   }
   50% {
-    border-color: color-mix(in srgb, var(--color-accent) 50%, transparent);
-    box-shadow: 0 0 2px 0 color-mix(in srgb, var(--color-accent) 20%, transparent);
+    opacity: 0.25;
   }
 }
 
 .task-item-running {
+  border-color: var(--color-accent);
+}
+
+.task-item-running::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  pointer-events: none;
+  box-shadow: inset 0 0 0 1px var(--color-accent),
+    inset 0 0 10px 0 color-mix(in srgb, var(--color-accent) 30%, transparent);
   animation: taskCardBreathing 3s ease-in-out infinite;
+  will-change: opacity;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .task-running-indicator,
+  .task-item-running::after {
+    animation: none;
+  }
 }
 
 /* Fade in animation for tooltips and bubbles */
@@ -642,4 +659,10 @@ body {
 
 .has-background-image .bg-bg-primary {
   background-color: var(--mxu-bg-primary) !important;
+}
+
+/* 日志行：屏幕外的行跳过布局与绘制，长日志滚动更顺 */
+.log-row {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 36px;
 }
