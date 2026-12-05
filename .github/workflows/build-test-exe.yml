@@ -1,0 +1,42 @@
+name: Build test exe (no release)
+
+# 只打包 Windows 运行包供测试下载：不改版本号、不发布 Release、不同步镜像。
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-2022
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .node-version
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12.10'
+      - name: Install pinned Rust toolchain
+        shell: pwsh
+        run: rustup show
+      - name: Build packages
+        shell: pwsh
+        run: ./scripts/build.ps1 -Action Package
+      - name: Upload npm diagnostics on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: MaaPetit-build-npm-logs
+          path: .build/npm-cache/_logs/*.log
+          include-hidden-files: true
+          if-no-files-found: ignore
+          retention-days: 7
+      - uses: actions/upload-artifact@v4
+        with:
+          name: MaaPetit-Windows-x64-test-${{ github.sha }}
+          path: artifacts/*
+          if-no-files-found: error
+          retention-days: 14
