@@ -1,6 +1,6 @@
 {
   "name": "petit",
-  "label": {"zh-CN": "星布谷地", "zh-TW": "星布谷地", "en-US": "Petit Planet"},
+  "label": {"zh-CN": "星布谷地", "zh-TW": "星布谷地", "en-US": "Petit Planet", "vi-VN": "Petit Planet"},
   "default": "#2e8558",
   "hover": "#246c46",
   "secondary": "#d4942a",

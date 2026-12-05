@@ -1,6 +1,6 @@
 {
   "name": "twilight",
-  "label": {"zh-CN": "星夜靛蓝", "zh-TW": "星夜靛藍", "en-US": "Starry Indigo"},
+  "label": {"zh-CN": "星夜靛蓝", "zh-TW": "星夜靛藍", "en-US": "Starry Indigo", "vi-VN": "Chàm đêm sao"},
   "default": "#3c5bb5",
   "hover": "#2f4a99",
   "secondary": "#d9a441",
