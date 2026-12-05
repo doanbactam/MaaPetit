@@ -162,9 +162,12 @@ class FishSightingTracker:
        up at unrelated places never add up to a confirmed fish. Every shadow in view is
        followed separately, so two real fish that flicker in and out alternately still
        confirm, each tolerating one empty frame (surf briefly covering it).
-    2. **Rejected-spot memory**: a spot proven not to hold a catchable fish is ignored on
-       its own for a while, drifting down-screen with the walk, instead of blanking fish
-       detection over the whole sea.
+    2. **Rejected-spot memory**: a spot whose aim was cancelled is ignored on its own,
+       drifting down-screen with the walk, instead of blanking fish detection over the
+       whole sea. It is ignored no longer than the whole sea used to be, so a real fish
+       still gets its retry; only a spot that fails again is ignored for longer. When a
+       remembered position becomes too uncertain to trust, the tracker falls back to the
+       old whole-sea pause for what is left of it.
 
     The walk scrolls shore scenery down-screen at roughly 34..55 px/s. Camera yaw rotates
     the scene around the player by an amount that depends on the game's camera sensitivity,
@@ -175,13 +178,18 @@ class FishSightingTracker:
     WALK_SCROLL_SPREAD_PX_S = 14.0
     YAW_SPREAD_PER_COUNT = 0.004  # px of uncertainty per mouse count, per px from the player
     MAX_REJECT_RADIUS = 260.0
+    STRIKE_MEMORY_S = 15.0
 
     def __init__(self, player_xy: tuple[float, float] = PLAYER_SCREEN_CENTER) -> None:
         self._player_xy = player_xy
         # Followed shadows: [x, y, seen_at, hits, misses, abs_camera_counts].
         self._tracks: list[list[float]] = []
-        # Rejected spots: [x, y, base_radius, expires_at, walk_time_at, net_yaw_counts].
+        # Rejected spots: [x, y, base_radius, expires_at, walk_time_at, net_yaw_counts, blind_until].
         self._rejected: list[list[float]] = []
+        # Recent failed aims, to recognise a spot failing twice: [x, y, walk_time_at, at].
+        self._strikes: list[list[float]] = []
+        # Whole-sea pause inherited from a rejected spot whose position could no longer be trusted.
+        self._blind_until: float = 0.0
         # Frames in a row that showed shadows while none was re-seen in place (glint-like).
         self.unconfirmed_frames: int = 0
         # After-yaw place check of the re-check (see `note_yaw_place`); survives `reset()`.
@@ -213,6 +221,8 @@ class FishSightingTracker:
         """Forget every position (camera turned around or re-pitched: they are stale)."""
         self._tracks.clear()
         self._rejected.clear()
+        self._strikes.clear()
+        self._blind_until = 0.0
         self.unconfirmed_frames = 0
 
     def clear_sightings(self) -> None:
@@ -240,11 +250,32 @@ class FishSightingTracker:
         walk_time: float,
         ttl_s: float,
         radius: float = 95.0,
-    ) -> None:
-        """Ignore shadows around `(x, y)` for `ttl_s` seconds."""
+        repeat_ttl_s: float | None = None,
+    ) -> bool:
+        """Ignore shadows around `(x, y)` for `ttl_s` seconds; return True for a repeat failure.
+
+        With `repeat_ttl_s`, the spot counts as a failed aim: if an earlier failed aim was at
+        this same (walk-compensated) spot, it is ignored for `repeat_ttl_s` instead.
+        """
         if ttl_s <= 0.0:
-            return
-        self._rejected.append([float(x), float(y), float(radius), now + ttl_s, float(walk_time), 0.0])
+            return False
+        repeated = False
+        blind_until = now + ttl_s
+        if repeat_ttl_s is not None:
+            self._strikes = [k for k in self._strikes if now - k[3] <= self.STRIKE_MEMORY_S]
+            for sx, sy, s_walk, _ in self._strikes:
+                walked = max(0.0, walk_time - s_walk)
+                reach = radius + 20.0 + self.WALK_SCROLL_SPREAD_PX_S * walked
+                if float(np.hypot(x - sx, y - (sy + self.WALK_SCROLL_PX_S * walked))) <= reach:
+                    repeated = True
+                    break
+            self._strikes.append([float(x), float(y), float(walk_time), now])
+            if repeated:
+                ttl_s = max(ttl_s, repeat_ttl_s)
+        self._rejected.append(
+            [float(x), float(y), float(radius), now + ttl_s, float(walk_time), 0.0, blind_until]
+        )
+        return repeated
 
     def filter_rejected(
         self,
@@ -257,7 +288,7 @@ class FishSightingTracker:
         zones: list[tuple[float, float, float]] = []
         kept_spots: list[list[float]] = []
         for spot in self._rejected:
-            x, y, base_r, expires_at, walk_at, net_yaw = spot
+            x, y, base_r, expires_at, walk_at, net_yaw, blind_until = spot
             if now >= expires_at:
                 continue
             walked = max(0.0, walk_time - walk_at)
@@ -267,10 +298,15 @@ class FishSightingTracker:
                 + self.YAW_SPREAD_PER_COUNT * self._player_dist(x, y) * abs(net_yaw)
             )
             if radius > self.MAX_REJECT_RADIUS:
+                # Position no longer trustworthy: pause the whole sea for the rest of the
+                # spot's basic ignore time, exactly as the patrol did before it had a memory.
+                self._blind_until = max(self._blind_until, blind_until)
                 continue
             kept_spots.append(spot)
             zones.append((x, y + self.WALK_SCROLL_PX_S * walked, radius))
         self._rejected = kept_spots
+        if now < self._blind_until:
+            return []
         if not zones:
             return list(fishes)
         return [
@@ -362,6 +398,7 @@ class AimResult:
     rejected_sources: tuple[str, ...] = ()
     aim_frame: object = None
     ring_diag: tuple[float, int, int] | None = None
+    target_xy: tuple[float, float] | None = None  # last tracked target on the aim camera
 
 
 class CoastalAdaptiveTracker:
@@ -3044,6 +3081,9 @@ def aim_and_cast_reticle(
             rejected_sources=tuple(rejected_sources),
             aim_frame=last_aim_frame,
             ring_diag=final_ring_diag,
+            target_xy=(float(target_x), float(target_y))
+            if target_x is not None and target_y is not None
+            else None,
         )
 
     final_ring_diag = hit_ring_diag or (best_ring_diag if best_ring_diag[0] > 0.0 else None)

@@ -1807,26 +1807,67 @@ class TestCoastalFishSightingMemory(unittest.TestCase):
             [scrolled],
         )
 
-        # A large net steering yaw makes the remembered position unreliable -> forgotten.
-        tracker.reject(300, 300, now=200.0, walk_time=30.0, ttl_s=6.0, radius=120.0)
+        # A large net steering yaw makes the remembered position unreliable: the tracker stops
+        # guessing where the spot went and pauses the whole sea for the rest of the spot's
+        # ignore time, exactly as the patrol did before it had a position memory.
+        tracker.reset()
+        tracker.reject(300, 300, now=200.0, walk_time=30.0, ttl_s=2.4, radius=110.0)
         at_spot = _fish(300, 300, dist=360)
         tracker.note_yaw(40)
         tracker.note_yaw(-40)
-        self.assertEqual(tracker.filter_rejected([at_spot], now=200.5, walk_time=30.0), [])
+        self.assertEqual(tracker.filter_rejected([at_spot, real_fish], now=200.5, walk_time=30.0), [real_fish])
         tracker.note_yaw(130)
-        self.assertEqual(tracker.filter_rejected([at_spot], now=200.6, walk_time=30.0), [at_spot])
+        self.assertEqual(tracker.filter_rejected([at_spot, real_fish], now=200.6, walk_time=30.0), [])
+        self.assertEqual(
+            tracker.filter_rejected([at_spot, real_fish], now=202.5, walk_time=30.0),
+            [at_spot, real_fish],
+        )
 
         # Turning around invalidates every remembered screen position.
         tracker.reject(500, 300, now=300.0, walk_time=40.0, ttl_s=6.0)
         tracker.reset()
         self.assertEqual(tracker.filter_rejected([false_spot], now=300.1, walk_time=40.0), [false_spot])
 
-        # Zero TTL (transient reticle loss) records nothing.
-        tracker.reject(500, 300, now=400.0, walk_time=50.0, ttl_s=cf_mod._cancel_spot_ttl_s("no_reticle"))
+        # Zero TTL records nothing.
+        tracker.reject(500, 300, now=400.0, walk_time=50.0, ttl_s=0.0)
         self.assertEqual(tracker.filter_rejected([false_spot], now=400.1, walk_time=50.0), [false_spot])
-        self.assertEqual(cf_mod._cancel_spot_ttl_s("on_target_miss"), 6.0)
-        self.assertEqual(cf_mod._cancel_spot_ttl_s("out_of_range"), 3.5)
-        self.assertEqual(cf_mod._cancel_spot_ttl_s("timeout"), 3.0)
+
+    def test_failed_aim_spot_gets_one_retry_then_a_longer_ignore(self) -> None:
+        tracker = cv_mod.FishSightingTracker()
+        spot = _fish(330, 300, dist=332)
+        pause_s = cf_mod._cancel_fish_cooldown_s("on_target_miss")
+
+        # First failed aim: the spot is ignored only as long as the whole sea used to be paused,
+        # so a real fish that the reticle merely failed to lock is retried just as before.
+        self.assertFalse(
+            tracker.reject(330, 300, now=10.0, walk_time=5.0, ttl_s=pause_s, radius=110.0, repeat_ttl_s=6.0)
+        )
+        self.assertEqual(tracker.filter_rejected([spot], now=10.0 + pause_s - 0.1, walk_time=5.0), [])
+        scrolled = _fish(330, 300 + 45 * 1.2, dist=310)
+        self.assertEqual(
+            tracker.filter_rejected([scrolled], now=10.0 + pause_s + 0.1, walk_time=6.2),
+            [scrolled],
+        )
+
+        # Second failed aim at the same (walk-scrolled) spot: now it is ignored for longer.
+        self.assertTrue(
+            tracker.reject(
+                scrolled.cx, scrolled.cy, now=14.0, walk_time=6.4, ttl_s=pause_s, radius=110.0, repeat_ttl_s=6.0
+            )
+        )
+        later = _fish(330, scrolled.cy + 45 * 3, dist=260)
+        self.assertEqual(tracker.filter_rejected([later], now=18.5, walk_time=9.4), [])
+        self.assertEqual(tracker.filter_rejected([later], now=20.1, walk_time=9.4), [later])
+
+        # A failed aim somewhere else is a first failure again, and non-miss cancels
+        # (out of range / timeout) never escalate.
+        self.assertFalse(
+            tracker.reject(900, 250, now=21.0, walk_time=9.4, ttl_s=pause_s, radius=110.0, repeat_ttl_s=6.0)
+        )
+        tracker.reset()
+        tracker.reject(330, 300, now=30.0, walk_time=10.0, ttl_s=2.4, radius=110.0)
+        self.assertFalse(tracker.reject(330, 300, now=33.0, walk_time=10.0, ttl_s=2.4, radius=110.0))
+        self.assertEqual(tracker.filter_rejected([spot], now=35.5, walk_time=10.0), [spot])
 
     def test_verify_fish_multi_angle_requires_shadow_to_persist_in_place(self) -> None:
         action = cf_mod.CoastalFishingAction()

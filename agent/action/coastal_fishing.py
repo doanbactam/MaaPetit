@@ -87,15 +87,8 @@ def _cancel_fish_cooldown_s(cancel_reason: str | None) -> float:
     return 2.4
 
 
-def _cancel_spot_ttl_s(cancel_reason: str | None) -> float:
-    """Return how long the cancelled target's own spot stays ignored while other fish stay castable."""
-    if cancel_reason == "no_reticle":
-        return 0.0
-    if cancel_reason == "on_target_miss":
-        return 6.0
-    if cancel_reason == "out_of_range":
-        return 3.5
-    return 3.0
+# A spot whose aim failed twice (reticle on it, never solid) is ignored this long.
+_REPEAT_MISS_SPOT_TTL_S = 6.0
 
 
 def _near_any(fish: FishShadow, anchors: list[tuple[float, float]], gate_fn) -> bool:
@@ -892,8 +885,8 @@ class CoastalFishingAction(CustomAction):
 
                 # 5. Non-blocking periodic downward pitch keep-down (never stops walking or loops on bright surf foam).
                 if now - last_pitch_keep_at >= 6.0:
-                    relative_camera(runtime.controller, 0, 120)
-                    sightings.note_pitch(120)
+                    if relative_camera(runtime.controller, 0, 120):
+                        sightings.note_pitch(120)
                     last_pitch_keep_at = now
 
                 ocean = segment_open_ocean(frame, tracker=adaptive_tracker)
@@ -928,20 +921,10 @@ class CoastalFishingAction(CustomAction):
                 if sighting is not None:
                     best_fish, fish_confirm_streak = sighting
                     if fish_confirm_streak == 1:
-                        if sightings.unconfirmed_frames >= 3:
-                            # Three frames in a row showed shadows and none held its place
-                            # (glint-like flicker): count it like a failed re-check so a
-                            # persistently noisy branch gets tightened.
-                            hop_note = adaptive_tracker.record_verify_result(
-                                verified=False,
-                                candidate=best_fish,
-                                now=now,
-                            )
-                            if hop_note:
-                                runtime.log(hop_note, detail=True)
                         # Stop walking on the first close sighting so momentum & steering
                         # don't carry the player past the fish before frame 2 confirms it.
-                        # Sightings that keep hopping around no longer hold the patrol in place.
+                        # Shadows that keep hopping around without holding their place
+                        # (glint-like) stop the walk at most once per burst.
                         if (
                             walking
                             and sightings.unconfirmed_frames <= 2
@@ -979,19 +962,21 @@ class CoastalFishingAction(CustomAction):
                         if verified_fish is None:
                             rejected_verify_count += 1
                             runtime.log("换视角二次确认未见符合条件的鱼影（疑似水面反光或目标游走），继续沿海岸巡逻。", detail=True)
-                            # Ignore just this spot briefly; other fish in view stay castable.
-                            # Repeated rejections fall back to a short full pause so the
-                            # patrol keeps walking instead of re-checking in place.
+                            # First rejection: ignore just this spot for as long as the whole
+                            # sea used to be paused, so other fish in view stay castable.
+                            # Further rejections without a confirmed fish in between pause
+                            # the whole sea as before, so the patrol keeps walking.
                             reject_at = task_time.monotonic()
-                            sightings.reject(
-                                patrol_fish.cx,
-                                patrol_fish.cy,
-                                now=reject_at,
-                                walk_time=walk_time,
-                                ttl_s=0.8,
-                            )
                             if rejected_verify_count >= 2:
                                 skip_fish_until = reject_at + 0.55
+                            else:
+                                sightings.reject(
+                                    patrol_fish.cx,
+                                    patrol_fish.cy,
+                                    now=reject_at,
+                                    walk_time=walk_time,
+                                    ttl_s=0.55,
+                                )
                             prev_motion_frame = None
                             continue
                         best_fish = verified_fish
@@ -1007,6 +992,7 @@ class CoastalFishingAction(CustomAction):
                             f"多视角确认{gold_tag}鱼影（位置 {int(best_fish.cx)},{int(best_fish.cy)}，面积 {best_fish.area_px}），开始闭环瞄准抛竿。",
                             detail=True,
                         )
+                        aim_started_at = task_time.monotonic()
                         aim_res = aim_and_cast_reticle(
                             runtime,
                             adapter,
@@ -1091,30 +1077,52 @@ class CoastalFishingAction(CustomAction):
                             if verify_yaw:
                                 relative_camera(runtime.controller, -verify_yaw, 0)
                                 runtime.sleep(0.08)
-                            # Remember the cancelled target's own spot so the patrol does not
-                            # re-aim at it, while other fish in view stay castable right away.
-                            # A second cancel soon after falls back to the full graded pause so
-                            # the patrol walks on instead of thrashing in place.
+                            # The cancelled target's own spot is ignored for as long as the
+                            # whole sea used to be paused, so a real fish still gets its retry
+                            # while other fish in view stay castable right away. A spot whose
+                            # aim fails twice is ignored for longer. Re-aiming right after a
+                            # cancel pauses the whole sea as before, so the patrol walks on
+                            # instead of thrashing in place.
                             cancel_at = task_time.monotonic()
-                            miss_xy = (
-                                aim_res.drop_xy
-                                if aim_res.cancel_reason == "on_target_miss" and aim_res.drop_xy is not None
-                                else (patrol_fish.cx, patrol_fish.cy)
-                            )
-                            sightings.reject(
-                                float(miss_xy[0]),
-                                float(miss_xy[1]),
-                                now=cancel_at,
-                                walk_time=walk_time,
-                                ttl_s=_cancel_spot_ttl_s(aim_res.cancel_reason),
-                                radius=120.0,
-                            )
-                            if (cancel_at - last_cancel_at) <= 8.0:
-                                skip_fish_until = cancel_at + _cancel_fish_cooldown_s(
-                                    aim_res.cancel_reason
-                                )
+                            reason = aim_res.cancel_reason
+                            pause_s = _cancel_fish_cooldown_s(reason)
+                            if reason == "no_reticle":
+                                # Aim mode may never have engaged, so the cancel drag may have
+                                # turned the camera: remembered screen positions are unsafe.
+                                sightings.reset()
+                                skip_fish_until = cancel_at + pause_s
                             else:
-                                skip_fish_until = cancel_at + 0.35
+                                if reason == "on_target_miss" and aim_res.drop_xy is not None:
+                                    miss_xy = (float(aim_res.drop_xy[0]), float(aim_res.drop_xy[1]))
+                                    on_aim_camera = True
+                                elif aim_res.target_xy is not None:
+                                    miss_xy = aim_res.target_xy
+                                    on_aim_camera = True
+                                else:
+                                    miss_xy = (patrol_fish.cx, patrol_fish.cy)
+                                    on_aim_camera = False
+                                # Aim-camera positions still carry the re-check yaw just undone.
+                                spot_radius = 110.0
+                                if on_aim_camera and verify_yaw:
+                                    spot_radius += 0.13 * math.hypot(
+                                        miss_xy[0] - PLAYER_SCREEN_CENTER[0],
+                                        miss_xy[1] - PLAYER_SCREEN_CENTER[1],
+                                    )
+                                sightings.reject(
+                                    miss_xy[0],
+                                    miss_xy[1],
+                                    now=cancel_at,
+                                    walk_time=walk_time,
+                                    ttl_s=pause_s,
+                                    radius=spot_radius,
+                                    repeat_ttl_s=(
+                                        _REPEAT_MISS_SPOT_TTL_S if reason == "on_target_miss" else None
+                                    ),
+                                )
+                                if (aim_started_at - last_cancel_at) <= 4.0:
+                                    skip_fish_until = cancel_at + pause_s
+                                else:
+                                    skip_fish_until = cancel_at + 0.35
                             last_cancel_at = cancel_at
                             continue
 
@@ -1233,8 +1241,8 @@ class CoastalFishingAction(CustomAction):
                         continue
                     # Gently yaw back toward the expected ocean side to re-acquire shoreline.
                     search_dx = -130 if ocean_side == "left" else 130
-                    relative_camera(runtime.controller, search_dx, 0)
-                    sightings.note_yaw(search_dx)
+                    if relative_camera(runtime.controller, search_dx, 0):
+                        sightings.note_yaw(search_dx)
                     runtime.sleep(0.10)
                     continue
                 lost_coast_ticks = 0
@@ -1255,8 +1263,8 @@ class CoastalFishingAction(CustomAction):
                         adapter._up(fwd_b)
                         walking = False
                     dx = int(max(-260, min(260, round(err_x * 0.40))))
-                    relative_camera(runtime.controller, dx, 0)
-                    sightings.note_yaw(dx)
+                    if relative_camera(runtime.controller, dx, 0):
+                        sightings.note_yaw(dx)
                     last_err_x = err_x
                     prev_motion_frame = None
                     turn_in_place_ticks += 1
@@ -1271,8 +1279,8 @@ class CoastalFishingAction(CustomAction):
                     gain = 0.20 if (last_err_x * err_x < 0 and abs(last_err_x) < 180.0) else 0.28
                     dx = int(max(-145, min(145, round(err_x * gain))))
                     if abs(dx) >= 12:
-                        relative_camera(runtime.controller, dx, 0)
-                        sightings.note_yaw(dx)
+                        if relative_camera(runtime.controller, dx, 0):
+                            sightings.note_yaw(dx)
                 last_err_x = err_x
 
                 # 7. Hold forward key to patrol along the shoreline.
