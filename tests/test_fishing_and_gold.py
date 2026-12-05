@@ -2029,7 +2029,7 @@ class TestCoastalFishSightingMemory(unittest.TestCase):
             patch.object(cf_mod, "analyze_coastline", lambda *a, **kw: coast),
             patch.object(cf_mod, "aim_and_cast_reticle", fake_aim),
             patch.object(cf_mod, "extract_shore_features", lambda *a, **kw: cv_mod.ShoreFeatures((), None)),
-            patch.object(cf_mod, "coastal_scene_motion", lambda *a, **kw: 9.0),
+            patch.object(cf_mod, "coastal_walk_motion", lambda *a, **kw: (9.0, 1.0)),
             patch.object(cf_mod.task_time, "monotonic", lambda: clock["t"]),
             patch.object(cf_mod.CoastalFishingAction, "_ensure_stamina", lambda _s, _rt, _ad, _fv, fr, **kw: (True, 0, fr)),
             patch.object(cf_mod.CoastalFishingAction, "_verify_fish_multi_angle", fake_verify),
@@ -2043,6 +2043,141 @@ class TestCoastalFishSightingMemory(unittest.TestCase):
         self.assertEqual([target for target, _ in aims], [false_spot, real_fish])
         # The real fish is cast at well inside the old 1.5 s blanket pause plus re-confirmation.
         self.assertLess(aims[1][1] - aims[0][1], 2.0)
+
+
+class TestCoastalPatrolStallDetection(unittest.TestCase):
+    @staticmethod
+    def _shore(texture: float, *, seed: int = 3) -> np.ndarray:
+        """Tall top-down strip: deep ocean on the left, sand with grain of the given contrast."""
+        rng = np.random.default_rng(seed)
+        h, w = 1000, 1280
+        img = np.empty((h, w, 3), dtype=np.float32)
+        img[:] = (150, 200, 225)
+        if texture > 0:
+            low = cv_mod.cv2.resize(
+                cv_mod.cv2.GaussianBlur(rng.normal(0, 1, (h // 8, w // 8)).astype(np.float32), (0, 0), 3),
+                (w, h),
+            )
+            low /= max(1e-6, float(low.std()))
+            img += (texture * 7.0 * low + texture * 4.0 * rng.normal(0, 1, (h, w)).astype(np.float32))[:, :, None]
+        img[:, :500] = (170, 130, 20)
+        return np.clip(img, 0, 255).astype(np.uint8)
+
+    def test_walk_motion_is_judged_relative_to_shore_texture(self) -> None:
+        if not hasattr(cv_mod.cv2, "cvtColor"):
+            self.skipTest("requires real OpenCV runtime")
+        for texture in (0.3, 1.0, 2.0):
+            strip = self._shore(texture)
+            prev = strip[200:920]
+            walked = strip[182:902]  # shore scrolled 18 px down-screen (one 0.4 s patrol tick)
+            motion, rel = cv_mod.coastal_walk_motion(prev, walked, ocean_side="left")
+            self.assertIsNotNone(rel, f"texture={texture}")
+            self.assertGreater(rel, 0.8, f"texture={texture}: walking looked static ({motion:.2f}, {rel:.2f})")
+            still_motion, still_rel = cv_mod.coastal_walk_motion(prev, prev.copy(), ocean_side="left")
+            self.assertLess(still_motion, 1.8)
+            self.assertLess(still_rel, cv_mod.WALK_MOTION_STALL_RATIO, f"texture={texture}")
+            # Static HUD pixels drawn on both frames do not make walking look like a stall.
+            hud_prev, hud_walked = prev.copy(), walked.copy()
+            for img in (hud_prev, hud_walked):
+                img[520:720, 960:1280] = (40, 40, 40)  # bottom-right Z/Tab HUD corner
+            _, hud_rel = cv_mod.coastal_walk_motion(hud_prev, hud_walked, ocean_side="left")
+            self.assertGreater(hud_rel, 0.8)
+
+        # The bug case: on smooth sand the absolute change while walking stays under the old
+        # 1.8 stall threshold, but relative to the sand's own texture it is clearly movement.
+        smooth = self._shore(0.3)
+        motion, rel = cv_mod.coastal_walk_motion(smooth[200:920], smooth[182:902], ocean_side="left")
+        self.assertLess(motion, 1.8)
+        self.assertGreater(rel, 0.8)
+
+        # Perfectly uniform sand cannot show movement either way: no verdict instead of "stalled".
+        flat = self._shore(0.0)
+        motion, rel = cv_mod.coastal_walk_motion(flat[200:920], flat[182:902], ocean_side="left")
+        self.assertIsNone(rel)
+
+    def _run_patrol(self, motion_value: tuple[float, float | None], duration_s: float) -> list[float]:
+        frame = np.zeros((720, 1280, 3), dtype=np.uint8)
+        clock = {"t": 0.0}
+        turns: list[float] = []
+
+        class _Runtime:
+            controller = object()
+
+            def __init__(self, _context) -> None:
+                pass
+
+            @property
+            def stopped(self) -> bool:
+                return clock["t"] >= duration_s
+
+            def log(self, *_a, **_kw) -> None:
+                pass
+
+            def capture(self):
+                clock["t"] += 0.05
+                return frame
+
+            def sleep(self, seconds: float) -> None:
+                clock["t"] += seconds
+
+            def find_text(self, *_a, **_kw):
+                return None
+
+            def press_key(self, *_a, **_kw) -> None:
+                pass
+
+            def _foreground_input(self):
+                return SimpleNamespace(
+                    bindings={"forward": "W"},
+                    check=lambda: None,
+                    _up=lambda _b: None,
+                    _down=lambda _b: None,
+                    release=lambda: None,
+                )
+
+        def fake_turn(_self, _rt, _adapter, side, **_kw):
+            turns.append(clock["t"])
+            return "right" if side == "left" else "left"
+
+        coast = cv_mod.CoastlineState("left", 0.4, 500.0, 500.0, 0.0, 10, 10, True)
+        with (
+            patch.object(cf_mod, "Runtime", _Runtime),
+            patch.object(cf_mod, "FishingVision", lambda: SimpleNamespace(bite_ready=True, tool_tab_ready=False)),
+            patch.object(cf_mod, "CoastalVision", lambda: SimpleNamespace(reticle_ready=True)),
+            patch.object(cf_mod, "DialogueDetector", lambda: SimpleNamespace(detect=lambda _f: None)),
+            patch.object(cf_mod, "FoodVision", lambda: SimpleNamespace(ready=False)),
+            patch.object(
+                cf_mod,
+                "CoastalSampleCollector",
+                lambda: SimpleNamespace(submit=lambda *a, **kw: None, maybe_capture_lighting_shift=lambda _f: None),
+            ),
+            patch.object(cf_mod, "ensure_fishing_rod_equipped", lambda *a, **kw: True),
+            patch.object(cf_mod, "relative_camera", lambda *a, **kw: True),
+            patch.object(cf_mod, "segment_open_ocean", lambda *a, **kw: np.full((720, 1280), 255, dtype=np.uint8)),
+            patch.object(cf_mod, "detect_ocean_side", lambda *a, **kw: "left"),
+            patch.object(cf_mod, "detect_fish_shadows", lambda *a, **kw: []),
+            patch.object(cf_mod, "analyze_coastline", lambda *a, **kw: coast),
+            patch.object(cf_mod, "extract_shore_features", lambda *a, **kw: cv_mod.ShoreFeatures((), None)),
+            patch.object(cf_mod, "coastal_walk_motion", lambda *a, **kw: motion_value),
+            patch.object(cf_mod.task_time, "monotonic", lambda: clock["t"]),
+            patch.object(cf_mod.CoastalFishingAction, "_ensure_stamina", lambda _s, _rt, _ad, _fv, fr, **kw: (True, 0, fr)),
+            patch.object(cf_mod.CoastalFishingAction, "_turn_around", fake_turn),
+            patch("telemetry.record_task_metrics", lambda **kw: None),
+        ):
+            cf_mod.CoastalFishingAction.run.__wrapped__(
+                cf_mod.CoastalFishingAction(), SimpleNamespace(), SimpleNamespace(custom_action_param="{}")
+            )
+        return turns
+
+    def test_patrol_keeps_walking_on_smooth_sand_and_still_turns_at_a_real_stall(self) -> None:
+        # Smooth sand while walking: small absolute change, but clearly moving relative to texture.
+        self.assertEqual(self._run_patrol((1.1, 1.05), 30.0), [])
+        # Uniform sand: no verdict, so no turnaround either.
+        self.assertEqual(self._run_patrol((0.0, None), 30.0), [])
+        # Textured shore that stopped moving (blocked at a pier or rock wall): still turns around.
+        turns = self._run_patrol((0.2, 0.05), 12.0)
+        self.assertGreaterEqual(len(turns), 1)
+        self.assertLess(turns[0], 6.0)
 
 
 if __name__ == "__main__":

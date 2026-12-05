@@ -44,7 +44,8 @@ from coastal_vision import (
     ShoreFeatures,
     aim_and_cast_reticle,
     analyze_coastline,
-    coastal_scene_motion,
+    WALK_MOTION_STALL_RATIO,
+    coastal_walk_motion,
     detect_fish_shadows,
     detect_ocean_side,
     extract_shore_features,
@@ -1338,7 +1339,7 @@ class CoastalFishingAction(CustomAction):
                             prev_motion_frame = frame
                             prev_motion_at = now
                         elif now - prev_motion_at >= 0.40:
-                            motion = coastal_scene_motion(
+                            motion, rel_motion = coastal_walk_motion(
                                 prev_motion_frame,
                                 frame,
                                 ocean_side=ocean_side,
@@ -1346,8 +1347,13 @@ class CoastalFishingAction(CustomAction):
                             )
                             prev_motion_frame = frame
                             prev_motion_at = now
-                            if motion < 1.8 or (not coast.has_ahead_coast and motion < 2.8):
+                            low_motion = motion < 1.8 or (not coast.has_ahead_coast and motion < 2.8)
+                            if low_motion and rel_motion is not None and rel_motion < WALK_MOTION_STALL_RATIO:
                                 stall_ticks += 1
+                            elif low_motion and rel_motion is None:
+                                # Shore too smooth to tell walking from standing still: a small
+                                # change here is no evidence of a stall, so neither count nor clear.
+                                pass
                             else:
                                 stall_ticks = 0
                             if stall_ticks >= 5:

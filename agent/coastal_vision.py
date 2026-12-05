@@ -2059,32 +2059,47 @@ def detect_fish_shadows(
     return candidates
 
 
-def coastal_scene_motion(
+# Stall check: the shore counts as static only when the frame change is small in absolute
+# terms AND small next to what this same shore texture shows for a known small shift.
+WALK_MOTION_REF_SHIFT_PX = 8
+WALK_MOTION_REF_FLOOR = 0.6
+WALK_MOTION_STALL_RATIO = 0.45
+
+
+def coastal_walk_motion(
     prev: np.ndarray | None,
     curr: np.ndarray,
     *,
     ocean_side: str | None = None,
     ocean_mask: np.ndarray | None = None,
-) -> float:
-    """Measure static-shore scrolling speed in top-down view (immune to surf caustics).
+) -> tuple[float, float | None]:
+    """Measure static-shore scrolling between two patrol frames.
 
-    Restricts sampling to the inland/shore half opposite `ocean_side` and filters to dry/solid
-    scenery (`S <= 95`: sand, wooden piers, boulders, grass, coral tips) so shimmering shallow
-    water and breaking surf waves beside a pier corner never mask a genuine movement stall.
+    Returns `(motion, rel_motion)`:
+    - `motion`: mean absolute change over dry/solid shore pixels (the historic measure). It
+      scales with how textured the shore is, not with how far it moved, so on smooth sand it
+      stays low even while walking at full speed.
+    - `rel_motion`: `motion` divided by the change an 8 px vertical shift of the current frame
+      produces on the same pixels. Walking at patrol speed (14..22 px per 0.4 s) gives about
+      1.0 or more whatever the texture; a static shore gives about 0. `None` when the shore
+      is too smooth to tell either way (uniform sand), which is not evidence of a stall.
+
+    Samples only the inland/shore half opposite `ocean_side`, keeps dry/solid scenery
+    (`S <= 105`: sand, piers, boulders, grass) so shimmering water and breaking surf never
+    mask a genuine stall, and ignores static HUD pixels (unchanged on screen while walking).
     Falls back to Hann-windowed phase correlation on pure underwater shoals.
     """
     if prev is None or prev.shape != curr.shape:
-        return 99.0
+        return (99.0, None)
 
     if ocean_side == "left":
-        p_roi = prev[130:580, 700:1180]
-        c_roi = curr[130:580, 700:1180]
+        ys, xs = slice(130, 580), slice(700, 1180)
     elif ocean_side == "right":
-        p_roi = prev[130:580, 100:580]
-        c_roi = curr[130:580, 100:580]
+        ys, xs = slice(130, 580), slice(100, 580)
     else:
-        p_roi = prev[130:580, 180:1100]
-        c_roi = curr[130:580, 180:1100]
+        ys, xs = slice(130, 580), slice(180, 1100)
+    p_roi = prev[ys, xs]
+    c_roi = curr[ys, xs]
 
     hsv = cv2.cvtColor(c_roi, cv2.COLOR_BGR2HSV)
     # Widened V range covers dark midnight boulders/piers through bright sunlit dry sand
@@ -2092,30 +2107,44 @@ def coastal_scene_motion(
     solid = (hsv[:, :, 1] <= 105) & (hsv[:, :, 2] >= 20) & (hsv[:, :, 2] <= 238)
     if ocean_side is None:
         solid[200:380, 380:540] = False
+    hud = build_hud_mask(curr.shape[0], curr.shape[1])[ys, xs] > 0
 
     diff = cv2.absdiff(p_roi, c_roi).mean(axis=2)
-    if int(np.count_nonzero(solid)) >= 3000:
-        return float(np.mean(diff[solid]))
+    region = solid & ~hud
+    if int(np.count_nonzero(region)) < 3000:
+        # Pure underwater coral flat fallback: coherent translation via phase correlation.
+        pg = cv2.cvtColor(p_roi, cv2.COLOR_BGR2GRAY).astype(np.float32)
+        cg = cv2.cvtColor(c_roi, cv2.COLOR_BGR2GRAY).astype(np.float32)
+        hann = cv2.createHanningWindow((pg.shape[1], pg.shape[0]), cv2.CV_32F)
+        (sx, sy), resp = cv2.phaseCorrelate(pg, cg, hann)
+        if resp >= 0.22 and float(math.hypot(sx, sy)) <= 2.5:
+            return (0.0, 0.0)
+        ocean = segment_open_ocean(curr) if ocean_mask is None else ocean_mask
+        region = (ocean[ys, xs] == 0) & ~hud
+        if int(np.count_nonzero(region)) < 3000:
+            region = ~hud
+    motion = float(np.mean(diff[region]))
 
-    # Pure underwater coral flat fallback: coherent translation via phase correlation.
-    pg = cv2.cvtColor(p_roi, cv2.COLOR_BGR2GRAY).astype(np.float32)
-    cg = cv2.cvtColor(c_roi, cv2.COLOR_BGR2GRAY).astype(np.float32)
-    hann = cv2.createHanningWindow((pg.shape[1], pg.shape[0]), cv2.CV_32F)
-    (sx, sy), resp = cv2.phaseCorrelate(pg, cg, hann)
-    shift_mag = float(math.hypot(sx, sy))
-    if resp >= 0.22 and shift_mag <= 2.5:
-        return 0.0
-    ocean = segment_open_ocean(curr) if ocean_mask is None else ocean_mask
-    if ocean_side == "left":
-        o_roi = ocean[130:580, 700:1180]
-    elif ocean_side == "right":
-        o_roi = ocean[130:580, 100:580]
-    else:
-        o_roi = ocean[130:580, 180:1100]
-    non_ocean = o_roi == 0
-    if int(np.count_nonzero(non_ocean)) >= 3000:
-        return float(np.mean(diff[non_ocean]))
-    return float(np.mean(diff))
+    k = WALK_MOTION_REF_SHIFT_PX
+    ref_mask = region[k:] & region[:-k]
+    if int(np.count_nonzero(ref_mask)) < 1500:
+        return (motion, None)
+    shifted = cv2.absdiff(c_roi[k:], c_roi[:-k]).mean(axis=2)
+    ref = float(np.mean(shifted[ref_mask]))
+    if ref < WALK_MOTION_REF_FLOOR:
+        return (motion, None)
+    return (motion, motion / ref)
+
+
+def coastal_scene_motion(
+    prev: np.ndarray | None,
+    curr: np.ndarray,
+    *,
+    ocean_side: str | None = None,
+    ocean_mask: np.ndarray | None = None,
+) -> float:
+    """Absolute static-shore change between frames (see `coastal_walk_motion`)."""
+    return coastal_walk_motion(prev, curr, ocean_side=ocean_side, ocean_mask=ocean_mask)[0]
 
 
 def extract_shore_features(
