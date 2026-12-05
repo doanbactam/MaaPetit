@@ -1,6 +1,6 @@
 {
   "name": "quece",
-  "label": {"zh-CN": "鹊可羽蓝", "zh-TW": "鵲可羽藍", "en-US": "Quece Sky"},
+  "label": {"zh-CN": "鹊可羽蓝", "zh-TW": "鵲可羽藍", "en-US": "Quece Sky", "vi-VN": "Xanh lông vũ"},
   "default": "#2b83cf",
   "hover": "#216eb3",
   "secondary": "#e47f8e",
