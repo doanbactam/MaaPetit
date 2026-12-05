@@ -132,6 +132,239 @@ def select_fish_shadows(
     return gold + normal
 
 
+def ready_fish_shadows(
+    castable: list[FishShadow],
+    target_quality: str = "all",
+) -> list[FishShadow]:
+    """Keep the castable shadows that are already close enough to stop and cast at.
+
+    A shadow still far ahead near the top of the screen (`cy < 180` and more than 400 px
+    away) is approached by walking first. It must not hide a nearer shadow ranked behind
+    it, except under `"gold_priority"` where a far gold shadow is deliberately walked up to.
+    """
+    ready = [f for f in castable if f.cy >= 180.0 or f.dist_to_player <= 400.0]
+    if (
+        normalize_fish_target_quality(target_quality) == "gold_priority"
+        and castable
+        and castable[0].is_gold
+        and castable[0] not in ready
+    ):
+        return []
+    return ready
+
+
+class FishSightingTracker:
+    """Position memory for patrol fish sightings on the walking top-down camera.
+
+    Two jobs that a bare frame counter cannot do:
+    1. **Same-place confirmation**: a shadow only counts as re-seen when a later frame
+       shows a shadow near where it was before, so wave glints and foam flicker popping
+       up at unrelated places never add up to a confirmed fish. Every shadow in view is
+       followed separately, so two real fish that flicker in and out alternately still
+       confirm, each tolerating one empty frame (surf briefly covering it).
+    2. **Rejected-spot memory**: a spot whose aim was cancelled is ignored on its own,
+       drifting down-screen with the walk, instead of blanking fish detection over the
+       whole sea. It is ignored no longer than the whole sea used to be, so a real fish
+       still gets its retry; only a spot that fails again is ignored for longer. When a
+       remembered position becomes too uncertain to trust, the tracker falls back to the
+       old whole-sea pause for what is left of it.
+
+    The walk scrolls shore scenery down-screen at roughly 34..55 px/s. Camera yaw rotates
+    the scene around the player by an amount that depends on the game's camera sensitivity,
+    so yaw only widens the matching radius; a spot that became too uncertain is forgotten.
+    """
+
+    WALK_SCROLL_PX_S = 45.0
+    WALK_SCROLL_SPREAD_PX_S = 14.0
+    YAW_SPREAD_PER_COUNT = 0.004  # px of uncertainty per mouse count, per px from the player
+    MAX_REJECT_RADIUS = 260.0
+    STRIKE_MEMORY_S = 15.0
+
+    def __init__(self, player_xy: tuple[float, float] = PLAYER_SCREEN_CENTER) -> None:
+        self._player_xy = player_xy
+        # Followed shadows: [x, y, seen_at, hits, misses, abs_camera_counts].
+        self._tracks: list[list[float]] = []
+        # Rejected spots: [x, y, base_radius, expires_at, walk_time_at, net_yaw_counts, blind_until].
+        self._rejected: list[list[float]] = []
+        # Recent failed aims, to recognise a spot failing twice: [x, y, walk_time_at, at].
+        self._strikes: list[list[float]] = []
+        # Whole-sea pause inherited from a rejected spot whose position could no longer be trusted.
+        self._blind_until: float = 0.0
+        # Frames in a row that showed shadows while none was re-seen in place (glint-like).
+        self.unconfirmed_frames: int = 0
+        # After-yaw place check of the re-check (see `note_yaw_place`); survives `reset()`.
+        self.yaw_gate_enabled: bool = True
+        self._yaw_place_rejects: int = 0
+
+    def _player_dist(self, x: float, y: float) -> float:
+        return float(np.hypot(x - self._player_xy[0], y - self._player_xy[1]))
+
+    def note_yaw_place(self, held_place: bool) -> bool:
+        """Record whether the re-check found the shadow in place after its yaw.
+
+        How far a yaw moves the scene depends on the game's camera sensitivity. Two place
+        rejections in a row switch the after-yaw place check off for the rest of the session
+        rather than leave it rejecting real fish. Returns True when this call switched it off.
+        """
+        if not self.yaw_gate_enabled:
+            return False
+        if held_place:
+            self._yaw_place_rejects = 0
+            return False
+        self._yaw_place_rejects += 1
+        if self._yaw_place_rejects >= 2:
+            self.yaw_gate_enabled = False
+            return True
+        return False
+
+    def reset(self) -> None:
+        """Forget every position (camera turned around or re-pitched: they are stale)."""
+        self._tracks.clear()
+        self._rejected.clear()
+        self._strikes.clear()
+        self._blind_until = 0.0
+        self.unconfirmed_frames = 0
+
+    def clear_sightings(self) -> None:
+        self._tracks.clear()
+        self.unconfirmed_frames = 0
+
+    def note_yaw(self, dx: int) -> None:
+        """Record a patrol steering yaw so remembered positions loosen accordingly."""
+        for track in self._tracks:
+            track[5] += abs(float(dx))
+        for spot in self._rejected:
+            spot[5] += float(dx)
+
+    def note_pitch(self, dy: int) -> None:
+        """Record a pitch nudge; it can shift shadows being confirmed if pitch was not clamped."""
+        for track in self._tracks:
+            track[5] += abs(float(dy))
+
+    def reject(
+        self,
+        x: float,
+        y: float,
+        *,
+        now: float,
+        walk_time: float,
+        ttl_s: float,
+        radius: float = 95.0,
+        repeat_ttl_s: float | None = None,
+    ) -> bool:
+        """Ignore shadows around `(x, y)` for `ttl_s` seconds; return True for a repeat failure.
+
+        With `repeat_ttl_s`, the spot counts as a failed aim: if an earlier failed aim was at
+        this same (walk-compensated) spot, it is ignored for `repeat_ttl_s` instead.
+        """
+        if ttl_s <= 0.0:
+            return False
+        repeated = False
+        blind_until = now + ttl_s
+        if repeat_ttl_s is not None:
+            self._strikes = [k for k in self._strikes if now - k[3] <= self.STRIKE_MEMORY_S]
+            for sx, sy, s_walk, _ in self._strikes:
+                walked = max(0.0, walk_time - s_walk)
+                reach = radius + 20.0 + self.WALK_SCROLL_SPREAD_PX_S * walked
+                if float(np.hypot(x - sx, y - (sy + self.WALK_SCROLL_PX_S * walked))) <= reach:
+                    repeated = True
+                    break
+            self._strikes.append([float(x), float(y), float(walk_time), now])
+            if repeated:
+                ttl_s = max(ttl_s, repeat_ttl_s)
+        self._rejected.append(
+            [float(x), float(y), float(radius), now + ttl_s, float(walk_time), 0.0, blind_until]
+        )
+        return repeated
+
+    def filter_rejected(
+        self,
+        fishes: list[FishShadow],
+        *,
+        now: float,
+        walk_time: float,
+    ) -> list[FishShadow]:
+        """Drop shadows lying on a still-remembered rejected spot."""
+        zones: list[tuple[float, float, float]] = []
+        kept_spots: list[list[float]] = []
+        for spot in self._rejected:
+            x, y, base_r, expires_at, walk_at, net_yaw, blind_until = spot
+            if now >= expires_at:
+                continue
+            walked = max(0.0, walk_time - walk_at)
+            radius = (
+                base_r
+                + self.WALK_SCROLL_SPREAD_PX_S * walked
+                + self.YAW_SPREAD_PER_COUNT * self._player_dist(x, y) * abs(net_yaw)
+            )
+            if radius > self.MAX_REJECT_RADIUS:
+                # Position no longer trustworthy: pause the whole sea for the rest of the
+                # spot's basic ignore time, exactly as the patrol did before it had a memory.
+                self._blind_until = max(self._blind_until, blind_until)
+                continue
+            kept_spots.append(spot)
+            zones.append((x, y + self.WALK_SCROLL_PX_S * walked, radius))
+        self._rejected = kept_spots
+        if now < self._blind_until:
+            return []
+        if not zones:
+            return list(fishes)
+        return [
+            f
+            for f in fishes
+            if all(float(np.hypot(f.cx - zx, f.cy - zy)) > zr for zx, zy, zr in zones)
+        ]
+
+    def observe(self, fishes: list[FishShadow], now: float) -> tuple[FishShadow, int] | None:
+        """Feed this frame's ready shadows (ranked); return `(shadow, same-place sightings)`.
+
+        Returns the best-ranked shadow already seen at least twice in place, else the
+        best-ranked shadow with a count of 1, else `None` when the frame shows no shadow.
+        """
+        if not fishes:
+            for track in self._tracks:
+                track[4] += 1
+            self._tracks = [t for t in self._tracks if t[4] < 2]
+            if not self._tracks:
+                self.unconfirmed_frames = 0
+            return None
+
+        matched: set[int] = set()
+        next_tracks: list[list[float]] = []
+        seen: list[tuple[FishShadow, int]] = []
+        for fish in fishes:
+            best_idx: int | None = None
+            best_d = float("inf")
+            for idx, track in enumerate(self._tracks):
+                if idx in matched:
+                    continue
+                gate = max(95.0, min(175.0, 70.0 + 260.0 * max(0.0, now - track[2])))
+                gate += self.YAW_SPREAD_PER_COUNT * self._player_dist(track[0], track[1]) * track[5]
+                d = float(np.hypot(fish.cx - track[0], fish.cy - track[1]))
+                if d <= gate and d < best_d:
+                    best_idx, best_d = idx, d
+            hits = 1
+            if best_idx is not None:
+                matched.add(best_idx)
+                hits = int(self._tracks[best_idx][3]) + 1
+            next_tracks.append([fish.cx, fish.cy, now, float(hits), 0.0, 0.0])
+            seen.append((fish, hits))
+        for idx, track in enumerate(self._tracks):
+            if idx in matched:
+                continue
+            track[4] += 1
+            if track[4] < 2:
+                next_tracks.append(track)
+        self._tracks = next_tracks
+
+        for fish, hits in seen:
+            if hits >= 2:
+                self.unconfirmed_frames = 0
+                return (fish, hits)
+        self.unconfirmed_frames += 1
+        return seen[0]
+
+
 @dataclass(frozen=True)
 class ShoreFeatures:
     """Rotation- and translation-invariant ORB features on static shore scenery."""
@@ -165,6 +398,7 @@ class AimResult:
     rejected_sources: tuple[str, ...] = ()
     aim_frame: object = None
     ring_diag: tuple[float, int, int] | None = None
+    target_xy: tuple[float, float] | None = None  # last tracked target on the aim camera
 
 
 class CoastalAdaptiveTracker:
@@ -1503,6 +1737,7 @@ def detect_fish_shadows(
         & (gb_diff >= 18.0 * s_gold)
     ).astype(np.uint8) * 255
 
+    gold_blobs: list[tuple[float, float, int, float, tuple[int, int, int, int]]] = []
     if int(np.count_nonzero(gold_px)) >= 12:
         gold_grouped = cv2.dilate(
             gold_px, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (19, 19))
@@ -1537,43 +1772,9 @@ def detect_fish_shadows(
             if float(np.median(rb_diff[rys, rxs])) > -18.0:
                 continue
 
-            # Merge with an overlapping dark-body fish shadow if both interior and gold rim matched.
-            merged = False
-            for idx, existing in enumerate(candidates):
-                if float(np.hypot(existing.cx - cx, existing.cy - cy)) <= 55.0:
-                    ex0, ey0, ebw, ebh = existing.box
-                    nx0 = min(ex0, int(x))
-                    ny0 = min(ey0, int(y))
-                    nx1 = max(ex0 + ebw, int(x + bw))
-                    ny1 = max(ey0 + ebh, int(y + bh))
-                    candidates[idx] = FishShadow(
-                        cx=existing.cx,
-                        cy=existing.cy,
-                        area_px=existing.area_px + raw_px,
-                        peak_contrast=max(existing.peak_contrast, peak_gold),
-                        box=(nx0, ny0, nx1 - nx0, ny1 - ny0),
-                        dist_to_player=existing.dist_to_player,
-                        is_gold=True,
-                        source=existing.source,
-                    )
-                    merged = True
-                    break
-            if not merged:
-                if raw_px < 40:
-                    continue
-                dist = float(np.hypot(cx - px0, cy - py0))
-                candidates.append(
-                    FishShadow(
-                        cx=cx,
-                        cy=cy,
-                        area_px=raw_px,
-                        peak_contrast=peak_gold,
-                        box=(int(x), int(y), int(bw), int(bh)),
-                        dist_to_player=dist,
-                        is_gold=True,
-                        source="gold",
-                    )
-                )
+            # Defer merging until every body branch (primary / day / dusk / night-rim) has run,
+            # so a rim around a dusk- or night-detected body still marks that fish as gold.
+            gold_blobs.append((cx, cy, raw_px, peak_gold, (int(x), int(y), int(bw), int(bh))))
 
     # Secondary branch C: dusk/sunset cool-chroma & plum-contrast fish silhouettes in warm-reflected water.
     # Under dusk/sunset lighting, red/magenta sky reflection mutes the ocean surface
@@ -1813,9 +2014,126 @@ def detect_fish_shadows(
                     )
                 )
 
+    # Attach gold rims to the fish body they outline (rim centroid within 55 px of the body
+    # centroid). Rims too faint to stand alone (< 40 px) still upgrade a matching body.
+    for g_cx, g_cy, g_px, g_peak, g_box in gold_blobs:
+        merged = False
+        for idx, existing in enumerate(candidates):
+            if float(np.hypot(existing.cx - g_cx, existing.cy - g_cy)) > 55.0:
+                continue
+            ex0, ey0, ebw, ebh = existing.box
+            gx0, gy0, gbw, gbh = g_box
+            nx0 = min(ex0, gx0)
+            ny0 = min(ey0, gy0)
+            nx1 = max(ex0 + ebw, gx0 + gbw)
+            ny1 = max(ey0 + ebh, gy0 + gbh)
+            candidates[idx] = FishShadow(
+                cx=existing.cx,
+                cy=existing.cy,
+                area_px=existing.area_px + g_px,
+                peak_contrast=max(existing.peak_contrast, g_peak),
+                box=(nx0, ny0, nx1 - nx0, ny1 - ny0),
+                dist_to_player=existing.dist_to_player,
+                is_gold=True,
+                source=existing.source,
+            )
+            merged = True
+            break
+        if merged or g_px < 40:
+            continue
+        candidates.append(
+            FishShadow(
+                cx=g_cx,
+                cy=g_cy,
+                area_px=g_px,
+                peak_contrast=g_peak,
+                box=g_box,
+                dist_to_player=float(np.hypot(g_cx - px0, g_cy - py0)),
+                is_gold=True,
+                source="gold",
+            )
+        )
+
     # Prefer closer, well-positioned targets within castable range.
     candidates.sort(key=lambda c: c.dist_to_player - min(c.area_px, 1800) * 0.04)
     return candidates
+
+
+# Stall check: the shore counts as static only when the frame change is small in absolute
+# terms AND small next to what this same shore texture shows for a known small shift.
+WALK_MOTION_REF_SHIFT_PX = 8
+WALK_MOTION_REF_FLOOR = 0.6
+WALK_MOTION_STALL_RATIO = 0.45
+
+
+def coastal_walk_motion(
+    prev: np.ndarray | None,
+    curr: np.ndarray,
+    *,
+    ocean_side: str | None = None,
+    ocean_mask: np.ndarray | None = None,
+) -> tuple[float, float | None]:
+    """Measure static-shore scrolling between two patrol frames.
+
+    Returns `(motion, rel_motion)`:
+    - `motion`: mean absolute change over dry/solid shore pixels (the historic measure). It
+      scales with how textured the shore is, not with how far it moved, so on smooth sand it
+      stays low even while walking at full speed.
+    - `rel_motion`: `motion` divided by the change an 8 px vertical shift of the current frame
+      produces on the same pixels. Walking at patrol speed (14..22 px per 0.4 s) gives about
+      1.0 or more whatever the texture; a static shore gives about 0. `None` when the shore
+      is too smooth to tell either way (uniform sand), which is not evidence of a stall.
+
+    Samples only the inland/shore half opposite `ocean_side`, keeps dry/solid scenery
+    (`S <= 105`: sand, piers, boulders, grass) so shimmering water and breaking surf never
+    mask a genuine stall, and ignores static HUD pixels (unchanged on screen while walking).
+    Falls back to Hann-windowed phase correlation on pure underwater shoals.
+    """
+    if prev is None or prev.shape != curr.shape:
+        return (99.0, None)
+
+    if ocean_side == "left":
+        ys, xs = slice(130, 580), slice(700, 1180)
+    elif ocean_side == "right":
+        ys, xs = slice(130, 580), slice(100, 580)
+    else:
+        ys, xs = slice(130, 580), slice(180, 1100)
+    p_roi = prev[ys, xs]
+    c_roi = curr[ys, xs]
+
+    hsv = cv2.cvtColor(c_roi, cv2.COLOR_BGR2HSV)
+    # Widened V range covers dark midnight boulders/piers through bright sunlit dry sand
+    # while still rejecting all blue/green water and breaking surf foam.
+    solid = (hsv[:, :, 1] <= 105) & (hsv[:, :, 2] >= 20) & (hsv[:, :, 2] <= 238)
+    if ocean_side is None:
+        solid[200:380, 380:540] = False
+    hud = build_hud_mask(curr.shape[0], curr.shape[1])[ys, xs] > 0
+
+    diff = cv2.absdiff(p_roi, c_roi).mean(axis=2)
+    region = solid & ~hud
+    if int(np.count_nonzero(region)) < 3000:
+        # Pure underwater coral flat fallback: coherent translation via phase correlation.
+        pg = cv2.cvtColor(p_roi, cv2.COLOR_BGR2GRAY).astype(np.float32)
+        cg = cv2.cvtColor(c_roi, cv2.COLOR_BGR2GRAY).astype(np.float32)
+        hann = cv2.createHanningWindow((pg.shape[1], pg.shape[0]), cv2.CV_32F)
+        (sx, sy), resp = cv2.phaseCorrelate(pg, cg, hann)
+        if resp >= 0.22 and float(math.hypot(sx, sy)) <= 2.5:
+            return (0.0, 0.0)
+        ocean = segment_open_ocean(curr) if ocean_mask is None else ocean_mask
+        region = (ocean[ys, xs] == 0) & ~hud
+        if int(np.count_nonzero(region)) < 3000:
+            region = ~hud
+    motion = float(np.mean(diff[region]))
+
+    k = WALK_MOTION_REF_SHIFT_PX
+    ref_mask = region[k:] & region[:-k]
+    if int(np.count_nonzero(ref_mask)) < 1500:
+        return (motion, None)
+    shifted = cv2.absdiff(c_roi[k:], c_roi[:-k]).mean(axis=2)
+    ref = float(np.mean(shifted[ref_mask]))
+    if ref < WALK_MOTION_REF_FLOOR:
+        return (motion, None)
+    return (motion, motion / ref)
 
 
 def coastal_scene_motion(
@@ -1825,56 +2143,8 @@ def coastal_scene_motion(
     ocean_side: str | None = None,
     ocean_mask: np.ndarray | None = None,
 ) -> float:
-    """Measure static-shore scrolling speed in top-down view (immune to surf caustics).
-
-    Restricts sampling to the inland/shore half opposite `ocean_side` and filters to dry/solid
-    scenery (`S <= 95`: sand, wooden piers, boulders, grass, coral tips) so shimmering shallow
-    water and breaking surf waves beside a pier corner never mask a genuine movement stall.
-    Falls back to Hann-windowed phase correlation on pure underwater shoals.
-    """
-    if prev is None or prev.shape != curr.shape:
-        return 99.0
-
-    if ocean_side == "left":
-        p_roi = prev[130:580, 700:1180]
-        c_roi = curr[130:580, 700:1180]
-    elif ocean_side == "right":
-        p_roi = prev[130:580, 100:580]
-        c_roi = curr[130:580, 100:580]
-    else:
-        p_roi = prev[130:580, 180:1100]
-        c_roi = curr[130:580, 180:1100]
-
-    hsv = cv2.cvtColor(c_roi, cv2.COLOR_BGR2HSV)
-    # Widened V range covers dark midnight boulders/piers through bright sunlit dry sand
-    # while still rejecting all blue/green water and breaking surf foam.
-    solid = (hsv[:, :, 1] <= 105) & (hsv[:, :, 2] >= 20) & (hsv[:, :, 2] <= 238)
-    if ocean_side is None:
-        solid[200:380, 380:540] = False
-
-    diff = cv2.absdiff(p_roi, c_roi).mean(axis=2)
-    if int(np.count_nonzero(solid)) >= 3000:
-        return float(np.mean(diff[solid]))
-
-    # Pure underwater coral flat fallback: coherent translation via phase correlation.
-    pg = cv2.cvtColor(p_roi, cv2.COLOR_BGR2GRAY).astype(np.float32)
-    cg = cv2.cvtColor(c_roi, cv2.COLOR_BGR2GRAY).astype(np.float32)
-    hann = cv2.createHanningWindow((pg.shape[1], pg.shape[0]), cv2.CV_32F)
-    (sx, sy), resp = cv2.phaseCorrelate(pg, cg, hann)
-    shift_mag = float(math.hypot(sx, sy))
-    if resp >= 0.22 and shift_mag <= 2.5:
-        return 0.0
-    ocean = segment_open_ocean(curr) if ocean_mask is None else ocean_mask
-    if ocean_side == "left":
-        o_roi = ocean[130:580, 700:1180]
-    elif ocean_side == "right":
-        o_roi = ocean[130:580, 100:580]
-    else:
-        o_roi = ocean[130:580, 180:1100]
-    non_ocean = o_roi == 0
-    if int(np.count_nonzero(non_ocean)) >= 3000:
-        return float(np.mean(diff[non_ocean]))
-    return float(np.mean(diff))
+    """Absolute static-shore change between frames (see `coastal_walk_motion`)."""
+    return coastal_walk_motion(prev, curr, ocean_side=ocean_side, ocean_mask=ocean_mask)[0]
 
 
 def extract_shore_features(
@@ -2840,6 +3110,9 @@ def aim_and_cast_reticle(
             rejected_sources=tuple(rejected_sources),
             aim_frame=last_aim_frame,
             ring_diag=final_ring_diag,
+            target_xy=(float(target_x), float(target_y))
+            if target_x is not None and target_y is not None
+            else None,
         )
 
     final_ring_diag = hit_ring_diag or (best_ring_diag if best_ring_diag[0] > 0.0 else None)
