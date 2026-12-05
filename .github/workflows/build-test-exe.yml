@@ -3,6 +3,9 @@ name: Build test exe (no release)
 # 只打包 Windows 运行包供测试下载：不改版本号、不发布 Release、不同步镜像。
 on:
   workflow_dispatch:
+  push:
+    branches:
+      - 'claude/test-exe-build-*'
 
 permissions:
   contents: read
