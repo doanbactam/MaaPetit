@@ -218,6 +218,13 @@ export default {
 
   // タスクリスト
   taskList: {
+    inGameHotkeys: 'ゲーム内ホットキー',
+    inGameHotkeysHint: '{{start}} で開始 / {{stop}} で停止（ゲーム画面でも有効）。クリックで{{action}}',
+    inGameHotkeysEnable: '有効化',
+    inGameHotkeysDisable: '無効化',
+    inGameHotkeysOn: 'オン',
+    inGameHotkeysOff: 'オフ',
+    runProgress: '実行中 {{done}}/{{total}}',
     title: 'タスクリスト',
     selectAll: 'すべて選択',
     deselectAll: 'すべて解除',
@@ -290,6 +297,8 @@ export default {
     originalName: '元の名前',
     cannotEditRunningTask: '実行中または完了したタスクのオプションは編集できません',
     // 説明コンテンツの読み込み
+    showMoreDescription: '説明をすべて表示',
+    showLessDescription: '説明を折りたたむ',
     loadingDescription: '説明を読み込み中...',
     loadedFromFile: 'ローカルファイルから読み込み',
     loadedFromUrl: 'ネットワークから読み込み',

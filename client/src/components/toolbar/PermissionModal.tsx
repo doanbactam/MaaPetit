@@ -20,7 +20,7 @@ export function PermissionModal({
   if (!isOpen) return null;
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 backdrop-blur-sm">
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60">
       <div className="mxu-overlay-surface bg-bg-primary rounded-xl shadow-xl max-w-md w-full mx-4 overflow-hidden">
         {/* 标题栏 */}
         <div className="flex items-center gap-3 px-5 py-4 border-b border-border bg-bg-secondary">

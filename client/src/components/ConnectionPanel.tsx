@@ -127,6 +127,7 @@ export function ConnectionPanel() {
   const storedResourceLoaded = activeInstanceId ? instanceResourceLoaded[activeInstanceId] : false;
 
   // 设备相关状态
+  const [focusRetryTick, setFocusRetryTick] = useState(0);
   const [isSearching, setIsSearching] = useState(false);
   const [isConnecting, setIsConnecting] = useState(false);
   const [isConnected, setIsConnected] = useState(false);
@@ -446,7 +447,12 @@ export function ConnectionPanel() {
             (savedDevice.wlrSocketPath && linuxNeeds?.needWlrSocket))) ||
         (controllerType === 'PlayCover' && savedDevice.playcoverAddress));
 
-    if (hasHistoricalDevice && needsDeviceSearch) {
+    // 桌面窗口控制器即使没有保存过窗口（如新建的页签），也自动搜索游戏窗口并连接，
+    // 不必每个页签都手动选一次窗口（handleSearch 无保存窗口时会自动选中第一个匹配窗口）
+    if (!hasHistoricalDevice && isDesktopWindowController) {
+      autoReconnectAttempted.add(instanceId);
+      handleSearch();
+    } else if (hasHistoricalDevice && needsDeviceSearch) {
       // 标记该实例已尝试过自动重连
       autoReconnectAttempted.add(instanceId);
       // 触发搜索并自动连接（handleSearch 内部已有匹配+自动连接逻辑）
@@ -456,7 +462,21 @@ export function ConnectionPanel() {
       autoReconnectAttempted.add(instanceId);
       handleConnect();
     }
-  }, [instanceId, activeInstance, currentController, isConnected, isConnecting, isSearching]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [instanceId, activeInstance, currentController, isConnected, isConnecting, isSearching, focusRetryTick]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // 先开本程序、后开游戏时：切回本程序窗口即自动重试一次连接，不用手动点刷新再选窗口
+  useEffect(() => {
+    const onFocus = () => {
+      const id = useAppStore.getState().activeInstanceId;
+      if (!id) return;
+      if (useAppStore.getState().instanceConnectionStatus[id] === 'Connected') return;
+      if (!autoReconnectAttempted.has(id)) return;
+      autoReconnectAttempted.delete(id);
+      setFocusRetryTick((n) => n + 1);
+    };
+    window.addEventListener('focus', onFocus);
+    return () => window.removeEventListener('focus', onFocus);
+  }, []);
 
   // 初始化 MaaFramework
   const ensureMaaInitialized = async () => {

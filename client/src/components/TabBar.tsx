@@ -437,7 +437,7 @@ export function TabBar() {
                   'border-l-2 border-l-accent',
                 isAnimatingIn && 'tab-fade-in',
                 isClosing && 'tab-fade-out',
-                !isAnimatingIn && !isClosing && 'transition-all',
+                !isAnimatingIn && !isClosing && 'transition-colors',
               )}
             >
               {/* 拖拽手柄 - 单标签时禁用 */}

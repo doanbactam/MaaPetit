@@ -17,6 +17,7 @@ import {
 } from 'lucide-react';
 
 import { useAppStore } from '@/stores/appStore';
+import { useShallow } from 'zustand/react/shallow';
 import { isTelemetryBlockedByBuild } from '@/services/telemetryService';
 import { defaultAddTaskPanelHeight, defaultWindowSize } from '@/types/config';
 import { isTauri } from '@/utils/paths';
@@ -52,7 +53,36 @@ export function GeneralSection() {
     setHelpImproveRouteTelemetry,
     setHelpImproveCoastalSamples,
     projectInterface,
-  } = useAppStore();
+  } = useAppStore(
+    useShallow((state) => ({
+      showOptionPreview: state.showOptionPreview,
+      setShowOptionPreview: state.setShowOptionPreview,
+      confirmBeforeDelete: state.confirmBeforeDelete,
+      setConfirmBeforeDelete: state.setConfirmBeforeDelete,
+      minimizeToTray: state.minimizeToTray,
+      setMinimizeToTray: state.setMinimizeToTray,
+      setRightPanelWidth: state.setRightPanelWidth,
+      setRightPanelCollapsed: state.setRightPanelCollapsed,
+      setAddTaskPanelHeight: state.setAddTaskPanelHeight,
+      instances: state.instances,
+      autoStartInstanceId: state.autoStartInstanceId,
+      setAutoStartInstanceId: state.setAutoStartInstanceId,
+      autoRunOnLaunch: state.autoRunOnLaunch,
+      setAutoRunOnLaunch: state.setAutoRunOnLaunch,
+      autoStartRemovedInstanceName: state.autoStartRemovedInstanceName,
+      autoClearLogsOnLaunch: state.autoClearLogsOnLaunch,
+      setAutoClearLogsOnLaunch: state.setAutoClearLogsOnLaunch,
+      helpImproveSoftware: state.helpImproveSoftware,
+      helpImproveRouteTelemetry: state.helpImproveRouteTelemetry,
+      helpImproveCoastalSamples: state.helpImproveCoastalSamples,
+      runResultWebhook: state.runResultWebhook,
+      setRunResultWebhook: state.setRunResultWebhook,
+      setHelpImproveSoftware: state.setHelpImproveSoftware,
+      setHelpImproveRouteTelemetry: state.setHelpImproveRouteTelemetry,
+      setHelpImproveCoastalSamples: state.setHelpImproveCoastalSamples,
+      projectInterface: state.projectInterface,
+    })),
+  );
 
   // 调试 / 开发版本禁用遥测开关（不可开启）
   const telemetryBlocked = isTelemetryBlockedByBuild(projectInterface);

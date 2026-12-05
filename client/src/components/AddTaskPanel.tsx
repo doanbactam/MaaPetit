@@ -13,6 +13,7 @@ import {
   GripHorizontal,
 } from 'lucide-react';
 import { useAppStore } from '@/stores/appStore';
+import { useShallow } from 'zustand/react/shallow';
 import { maaService } from '@/services/maaService';
 import { isDeveloperTask, isTaskAvailable } from '@/utils/developerTasks';
 import { useResolvedContent } from '@/services/contentResolver';
@@ -73,7 +74,13 @@ function TaskButton({
   onClick: () => void;
 }) {
   const { t } = useTranslation();
-  const { resolveI18nText, interfaceTranslations } = useAppStore();
+  const { resolveI18nText, interfaceTranslations } = useAppStore(
+    useShallow((state) => ({
+      resolveI18nText: state.resolveI18nText,
+      interfaceTranslations: state.interfaceTranslations,
+      _language: state.language,
+    })),
+  );
 
   // 获取翻译表
   const translations = interfaceTranslations[langKey];
@@ -194,7 +201,29 @@ export function AddTaskPanel() {
     addTaskPanelHeight,
     setAddTaskPanelHeight,
     globalOptionValues,
-  } = useAppStore();
+  } = useAppStore(
+    useShallow((state) => ({
+      projectInterface: state.projectInterface,
+      devMode: state.devMode,
+      getActiveInstance: state.getActiveInstance,
+      addTaskToInstance: state.addTaskToInstance,
+      addMxuSpecialTask: state.addMxuSpecialTask,
+      resolveI18nText: state.resolveI18nText,
+      language: state.language,
+      basePath: state.basePath,
+      registerTaskIdName: state.registerTaskIdName,
+      newTaskNames: state.newTaskNames,
+      removeNewTaskName: state.removeNewTaskName,
+      addPreAction: state.addPreAction,
+      setShowAddTaskPanel: state.setShowAddTaskPanel,
+      addTaskPanelHeight: state.addTaskPanelHeight,
+      setAddTaskPanelHeight: state.setAddTaskPanelHeight,
+      globalOptionValues: state.globalOptionValues,
+      _instances: state.instances,
+      _activeInstanceId: state.activeInstanceId,
+      _interfaceTranslations: state.interfaceTranslations,
+    })),
+  );
 
   // Webhook 保留在注册表中以兼容已有任务，但不再提供新增入口。
   const specialTasks = useMemo(

@@ -488,7 +488,7 @@ export function CookingWorkbenchModal({ open, onClose }: CookingWorkbenchModalPr
 
   return createPortal(
     <div
-      className="fixed inset-0 z-[130] flex items-center justify-center bg-black/60 backdrop-blur-[3px] p-4 sm:p-6"
+      className="fixed inset-0 z-[130] flex items-center justify-center bg-black/60 p-4 sm:p-6"
       onMouseDown={(e) => {
         if (e.target === e.currentTarget) onClose();
       }}

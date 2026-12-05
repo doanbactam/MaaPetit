@@ -1,5 +1,5 @@
 import { useAccountStateStore, periodCompleted, periodTaskLabel, crownTargetStars, crownProgress } from '@/stores/accountStateStore';
-import { useState, useCallback, useMemo, useEffect, useRef } from 'react';
+import { memo, useState, useCallback, useMemo, useEffect, useLayoutEffect, useRef } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useSortable } from '@dnd-kit/sortable';
 import { CSS } from '@dnd-kit/utilities';
@@ -14,6 +14,9 @@ import {
   Play,
   ChevronsDown,
   CircleDot,
+  CheckCircle2,
+  XCircle,
+  Clock,
 } from 'lucide-react';
 import { useAppStore, type TaskRunStatus } from '@/stores/appStore';
 import {
@@ -44,6 +47,29 @@ import { loggers } from '@/utils/logger';
 import { isPasswordInput } from '@/utils/passwordOptionValues';
 
 /** 选项预览标签组件 */
+/** 任务名称旁的运行状态标签：一眼看出 等待 / 执行中 / 完成 / 失败 */
+function TaskStatusBadge({ status }: { status: Exclude<TaskRunStatus, 'idle'> }) {
+  const { t } = useTranslation();
+  const config = {
+    pending: { Icon: Clock, cls: 'bg-bg-tertiary text-text-muted', spin: false },
+    running: { Icon: Loader2, cls: 'bg-accent/15 text-accent', spin: true },
+    succeeded: { Icon: CheckCircle2, cls: 'bg-success/15 text-success', spin: false },
+    failed: { Icon: XCircle, cls: 'bg-error/15 text-error', spin: false },
+  }[status];
+  const { Icon } = config;
+  return (
+    <span
+      className={clsx(
+        'shrink-0 inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-medium',
+        config.cls,
+      )}
+    >
+      <Icon className={clsx('w-3 h-3', config.spin && 'animate-spin')} />
+      {t(`taskItem.status.${status}`)}
+    </span>
+  );
+}
+
 function OptionPreviewTag({
   label,
   value,
@@ -106,6 +132,15 @@ function DescriptionContent({
   error?: string;
 }) {
   const { t } = useTranslation();
+  // 说明默认最多显示 3 行，超出时提供"展开/收起"，避免展开任务后整屏都是说明文字
+  const [descExpanded, setDescExpanded] = useState(false);
+  const [descOverflowing, setDescOverflowing] = useState(false);
+  const descRef = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    const el = descRef.current;
+    if (!el || descExpanded) return;
+    setDescOverflowing(el.scrollHeight > el.clientHeight + 1);
+  }, [html, descExpanded]);
 
   if (loading) {
     return (
@@ -136,10 +171,25 @@ function DescriptionContent({
       )}
       {/* 内容 */}
       {html && (
-        <div
-          className="text-xs leading-relaxed break-words text-text-secondary [&_p]:my-0.5 [&_a]:text-accent [&_a]:hover:underline [&_img]:max-w-full"
-          dangerouslySetInnerHTML={{ __html: html }}
-        />
+        <>
+          <div
+            ref={descRef}
+            className={clsx(
+              'text-[13px] leading-relaxed break-words text-text-secondary [&_p]:my-0.5 [&_a]:text-accent [&_a]:hover:underline [&_img]:max-w-full',
+              !descExpanded && 'line-clamp-3',
+            )}
+            dangerouslySetInnerHTML={{ __html: html }}
+          />
+          {(descOverflowing || descExpanded) && (
+            <button
+              type="button"
+              onClick={() => setDescExpanded((v) => !v)}
+              className="text-xs text-accent hover:underline"
+            >
+              {descExpanded ? t('taskItem.showLessDescription') : t('taskItem.showMoreDescription')}
+            </button>
+          )}
+        </>
       )}
     </div>
   );
@@ -321,7 +371,7 @@ function OptionListRenderer({
   );
 }
 
-export function TaskItem({ instanceId, task }: TaskItemProps) {
+export const TaskItem = memo(function TaskItem({ instanceId, task }: TaskItemProps) {
   const account = useAccountStateStore((s) => s.data);
   const accountError = useAccountStateStore((s) => s.error);
   const crownTarget = crownTargetStars(task.optionValues);
@@ -355,8 +405,10 @@ export function TaskItem({ instanceId, task }: TaskItemProps) {
     language,
     getActiveInstance,
     showOptionPreview,
-    instanceTaskRunStatus,
-    instances,
+    taskRunStatusRaw,
+    isInstanceRunning,
+    instanceControllerName,
+    instanceResourceName,
     findMaaTaskIdBySelectedTaskId,
     basePath,
     interfaceTranslations,
@@ -381,8 +433,11 @@ export function TaskItem({ instanceId, task }: TaskItemProps) {
       language: state.language,
       getActiveInstance: state.getActiveInstance,
       showOptionPreview: state.showOptionPreview,
-      instanceTaskRunStatus: state.instanceTaskRunStatus,
-      instances: state.instances,
+      // 只订阅本任务需要的字段，避免任一任务状态/实例变化时整列任务全部重渲染
+      taskRunStatusRaw: state.instanceTaskRunStatus[instanceId]?.[task.id],
+      isInstanceRunning: state.instances.find((i) => i.id === instanceId)?.isRunning || false,
+      instanceControllerName: state.instances.find((i) => i.id === instanceId)?.controllerName,
+      instanceResourceName: state.instances.find((i) => i.id === instanceId)?.resourceName,
       findMaaTaskIdBySelectedTaskId: state.findMaaTaskIdBySelectedTaskId,
       basePath: state.basePath,
       interfaceTranslations: state.interfaceTranslations,
@@ -393,11 +448,7 @@ export function TaskItem({ instanceId, task }: TaskItemProps) {
   );
 
   // 获取任务运行状态
-  const taskRunStatus: TaskRunStatus = instanceTaskRunStatus[instanceId]?.[task.id] || 'idle';
-
-  // 获取实例运行状态
-  const instance = instances.find((i) => i.id === instanceId);
-  const isInstanceRunning = instance?.isRunning || false;
+  const taskRunStatus: TaskRunStatus = taskRunStatusRaw || 'idle';
 
   // 获取任务定义 - 支持 MXU 内置特殊任务与 pretask 前置任务
   const isMxuTask = isMxuSpecialTask(task.taskName);
@@ -414,8 +465,8 @@ export function TaskItem({ instanceId, task }: TaskItemProps) {
 
   // 检查任务是否与当前控制器/资源兼容
   // 未选择时，使用第一个控制器/资源作为默认值判断兼容性
-  const currentControllerName = instance?.controllerName || projectInterface?.controller[0]?.name;
-  const currentResourceName = instance?.resourceName || projectInterface?.resource[0]?.name;
+  const currentControllerName = instanceControllerName || projectInterface?.controller[0]?.name;
+  const currentResourceName = instanceResourceName || projectInterface?.resource[0]?.name;
   const langKey = getInterfaceLangKey(language);
 
   const isControllerIncompatible = useMemo(
@@ -582,6 +633,12 @@ export function TaskItem({ instanceId, task }: TaskItemProps) {
     transform: CSS.Transform.toString(constrainedTransform),
     transition,
   };
+
+  // 当前任务开始执行时滚动到可见位置，方便看清执行到哪一步
+  useEffect(() => {
+    if (taskRunStatus !== 'running') return;
+    animationElementRef.current?.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+  }, [taskRunStatus]);
 
   // 合并 sortable ref 和动画 ref
   const setRefs = useCallback(
@@ -760,14 +817,18 @@ export function TaskItem({ instanceId, task }: TaskItemProps) {
   );
 
   const handleRunFromHere = useCallback(async () => {
+    // 点击时再读取最新实例，避免为此订阅整个 instances 数组
+    const instance = useAppStore.getState().instances.find((i) => i.id === instanceId);
     if (!instance || isInstanceRunning || isIncompatible) return;
     await taskStartService.start(instance, { startFromTaskId: task.id });
-  }, [instance, isInstanceRunning, isIncompatible, task.id]);
+  }, [instanceId, isInstanceRunning, isIncompatible, task.id]);
 
   const handleRunSingle = useCallback(async () => {
+    // 点击时再读取最新实例，避免为此订阅整个 instances 数组
+    const instance = useAppStore.getState().instances.find((i) => i.id === instanceId);
     if (!instance || isInstanceRunning || isIncompatible) return;
     await taskStartService.start(instance, { singleTaskId: task.id });
-  }, [instance, isInstanceRunning, isIncompatible, task.id]);
+  }, [instanceId, isInstanceRunning, isIncompatible, task.id]);
 
   const handleNameClick = (e: React.MouseEvent) => {
     e.stopPropagation();
@@ -908,7 +969,8 @@ export function TaskItem({ instanceId, task }: TaskItemProps) {
         onContextMenu={handleContextMenu}
         className={clsx(
           'group bg-bg-secondary/50 rounded-xl border border-border/50 overflow-hidden',
-          'transition-all duration-200',
+          // 不能用 transition-all：拖拽时会给 transform 加上延迟，卡片跟不上鼠标
+          'transition-[opacity,box-shadow] duration-200',
           isDragging && 'shadow-lg opacity-50',
           completedPeriod && 'opacity-60',
           isAnimating && 'animate-task-slide-in',
@@ -969,10 +1031,10 @@ export function TaskItem({ instanceId, task }: TaskItemProps) {
           {...attributes}
           {...(canReorder ? listeners : {})}
           className={clsx(
-            'p-1 rounded-lg',
+            'p-1 -ml-1 rounded-lg transition-opacity',
             canReorder
-              ? 'cursor-grab active:cursor-grabbing hover:bg-bg-hover'
-              : 'cursor-not-allowed opacity-30',
+              ? 'cursor-grab active:cursor-grabbing hover:bg-bg-hover opacity-0 group-hover:opacity-100 focus-visible:opacity-100'
+              : 'hidden',
           )}
         >
           <GripVertical className="w-4 h-4 text-text-muted" />
@@ -1038,6 +1100,7 @@ export function TaskItem({ instanceId, task }: TaskItemProps) {
                 >
                   {displayName}
                 </span>
+                {taskRunStatus !== 'idle' && <TaskStatusBadge status={taskRunStatus} />}
                 {periodLabel && (
                   <span className="shrink-0 text-[11px] text-text-muted rounded-lg bg-bg-tertiary px-1.5 py-0.5"
                     title={accountError ? `账号状态读取失败：${accountError}` : completedPeriod ? "保留勾选，当前周期自动跳过；下个周期自动恢复。" : "执行前会再次读取账号状态。"}>
@@ -1110,8 +1173,8 @@ export function TaskItem({ instanceId, task }: TaskItemProps) {
         </div>
 
         {/* 单独运行与从此处运行 */}
-        {!isEditing && (
-          <div className="flex shrink-0 items-center gap-0.5">
+        {!isEditing && !isInstanceRunning && (
+          <div className="flex shrink-0 items-center gap-0.5 opacity-0 group-hover:opacity-100 focus-within:opacity-100 transition-opacity">
             {([[Play, t('contextMenu.runSingleTask'), handleRunSingle], [ChevronsDown, t('contextMenu.runFromHere'), handleRunFromHere]] as const).map(([Icon, label, run]) =>
               <Tooltip key={label} content={label}>
                 <button type="button" aria-label={label} disabled={isInstanceRunning || isIncompatible}
@@ -1215,4 +1278,4 @@ export function TaskItem({ instanceId, task }: TaskItemProps) {
       />
     </div>
   );
-}
+});

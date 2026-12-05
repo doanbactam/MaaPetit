@@ -9,6 +9,7 @@ import {
   Play,
   StopCircle,
   Loader2,
+  Keyboard,
 } from 'lucide-react';
 import { useAppStore } from '@/stores/appStore';
 import { useShallow } from 'zustand/react/shallow';
@@ -878,9 +879,17 @@ export function Toolbar({ showAddPanel, onToggleAddPanel, className }: ToolbarPr
             } else if (isDesktopWindowControllerType(controllerType) && savedDevice.windowName) {
               const { classRegex, titleRegex } = getDesktopWindowFilters(controller);
               const windows = await maaService.findWin32Windows(classRegex, titleRegex);
+              // 保存的窗口标题变了（例如切换了游戏语言）时，退回到第一个匹配的游戏窗口，而不是直接报错
               const matchedWindow =
-                windows.find((w) => w.window_name === savedDevice.windowName) ??
-                (windows.length === 1 ? windows[0] : undefined);
+                windows.find((w) => w.window_name === savedDevice.windowName) ?? windows[0];
+              if (matchedWindow && matchedWindow.window_name !== savedDevice.windowName) {
+                addLog(targetId, {
+                  type: 'info',
+                  message: t('taskList.autoConnect.autoSelectedWindow', {
+                    name: matchedWindow.window_name || matchedWindow.class_name,
+                  }),
+                });
+              }
               if (!matchedWindow) {
                 return failStart(
                   t('taskList.autoConnect.windowNotFound', { name: savedDevice.windowName }),
@@ -1759,6 +1768,26 @@ export function Toolbar({ showAddPanel, onToggleAddPanel, className }: ToolbarPr
     return t('taskList.startTasks');
   };
 
+  // 本次运行进度：已结束（成功/失败）的任务数 / 参与本次运行的任务数
+  const activeRunId = instance?.id;
+  const runTotal = useAppStore((state) => {
+    const statuses = activeRunId ? state.instanceTaskRunStatus[activeRunId] : undefined;
+    return statuses ? Object.values(statuses).filter((st) => st !== 'idle').length : 0;
+  });
+  const runDone = useAppStore((state) => {
+    const statuses = activeRunId ? state.instanceTaskRunStatus[activeRunId] : undefined;
+    return statuses
+      ? Object.values(statuses).filter((st) => st === 'succeeded' || st === 'failed').length
+      : 0;
+  });
+
+  // 游戏内（全局）快捷键开关：不用切回本程序也能开始 / 停止
+  const hotkeys = useAppStore((state) => state.hotkeys);
+  const setHotkeys = useAppStore((state) => state.setHotkeys);
+  const globalHotkeysOn = Boolean(hotkeys?.globalEnabled);
+  const startKeyLabel = hotkeys?.startTasks || 'F10';
+  const stopKeyLabel = hotkeys?.stopTasks || 'F11';
+
   // 获取按钮的 title 提示
   const getButtonTitle = () => {
     if (autoConnectError) {
@@ -1835,6 +1864,41 @@ export function Toolbar({ showAddPanel, onToggleAddPanel, className }: ToolbarPr
 
       {/* 右侧执行按钮组 */}
       <div className="flex items-center gap-2 relative">
+        {/* 运行进度 */}
+        {isStartStopRunning && runTotal > 0 && (
+          <span className="hidden sm:inline-flex items-center gap-1.5 text-xs font-medium text-accent tabular-nums">
+            <Loader2 className="w-3.5 h-3.5 animate-spin" />
+            {t('taskList.runProgress', { done: Math.min(runDone, runTotal), total: runTotal })}
+          </span>
+        )}
+
+        {/* 游戏内快捷键开关 */}
+        {isTauri() && (
+          <button
+            type="button"
+            onClick={() => setHotkeys({ ...hotkeys, globalEnabled: !globalHotkeysOn })}
+            className={clsx(
+              'flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-sm transition-colors',
+              globalHotkeysOn
+                ? 'bg-accent/10 text-accent hover:bg-accent/15'
+                : 'text-text-secondary hover:bg-bg-hover hover:text-text-primary',
+            )}
+            title={`${t('taskList.inGameHotkeys')}: ${
+              globalHotkeysOn ? t('taskList.inGameHotkeysOn') : t('taskList.inGameHotkeysOff')
+            }\n${t('taskList.inGameHotkeysHint', {
+              start: startKeyLabel,
+              stop: stopKeyLabel,
+              action: globalHotkeysOn
+                ? t('taskList.inGameHotkeysDisable')
+                : t('taskList.inGameHotkeysEnable'),
+            })}`}
+            aria-pressed={globalHotkeysOn}
+          >
+            <Keyboard className="w-4 h-4" />
+            <span className="hidden md:inline">{stopKeyLabel}</span>
+          </button>
+        )}
+
         {/* 定时执行按钮和状态气泡 */}
         <ScheduleButton
           enabledCount={instance?.schedulePolicies?.filter((p) => p.enabled).length || 0}
