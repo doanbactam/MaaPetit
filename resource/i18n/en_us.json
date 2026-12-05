@@ -227,5 +227,18 @@
   "option.AssistRhythm.label": "Auto-Rhythm Challenge",
   "option.AssistRhythm.description": "Visually recognizes host moves in the Galactic Bazaar Alai Stage Rhythm Challenge and replays A/W/D on beat with adaptive tempo and no audio dependency.",
   "option.AssistCooking.label": "Cooking Assist",
-  "option.AssistCooking.description": "Automatically presses Esc to skip cooking cutscenes and dismiss the Item Obtained screen without moving the mouse."
+  "option.AssistCooking.description": "Automatically presses Esc to skip cooking cutscenes and dismiss the Item Obtained screen without moving the mouse.",
+  "preset.CoastalBeachcomb.label": "Coastal Patrol Beachcombing",
+  "preset.CoastalBeachcomb.description": "Hold the tongs and start next to rocky or coral shallows: patrols back and forth along the coast, stops and catches as soon as the yellow catch prompt appears, and turns around at dead ends.",
+  "task.coastal_beachcomb.label": "Coastal Patrol Auto-Beachcombing",
+  "task.coastal_beachcomb.description": "Switch to the tongs with Tab first, then start next to rocky or coral shallows (disable HDR/filters and zoom camera out). Tilts top-down and patrols along the shallows, stops and left-clicks as soon as the yellow catch prompt appears, skips new-catalog bubbles, records the harvest, and turns around at piers or dead ends.",
+  "option.CoastalBeachcomb_MaxCatches.label": "Target Catch Count",
+  "option.CoastalBeachcomb_MaxCatches.description": "Defaults to unlimited patrol until the backpack is full or food runs out; can also stop after a fixed number of catches.",
+  "option.CoastalBeachcomb_MaxCatches.case.unlimited": "Unlimited patrol (Recommended, until full or out of food)",
+  "option.CoastalBeachcomb_StepMode.label": "Patrol Pace",
+  "option.CoastalBeachcomb_StepMode.description": "Targets flee when approached too fast: cautious steps walk a short stretch then pause to look for the prompt, spooking or missing fewer targets; continuous walking patrols faster but overshoots more often.",
+  "option.CoastalBeachcomb_StepMode.case.pulse": "Cautious steps (Recommended)",
+  "option.CoastalBeachcomb_StepMode.case.continuous": "Continuous walking (faster)",
+  "option.CoastalBeachcomb_AutoEat.description": "Checks stamina while patrolling and catching; presses Z to eat quick-slot food at 0 stamina, and stops safely when out of food.",
+  "option.CoastalBeachcomb_RecordHarvest.description": "Reads the item name from the gain toast after each catch and summarizes this run's harvest at the end."
 }

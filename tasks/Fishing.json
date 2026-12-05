@@ -366,6 +366,148 @@
         }
       ]
     },
+    "CoastalBeachcomb_MaxCatches": {
+      "type": "select",
+      "label": "$option.CoastalBeachcomb_MaxCatches.label",
+      "description": "$option.CoastalBeachcomb_MaxCatches.description",
+      "default_case": "unlimited",
+      "cases": [
+        {
+          "name": "unlimited",
+          "label": "$option.CoastalBeachcomb_MaxCatches.case.unlimited",
+          "pipeline_override": {
+            "MaaPetit_CoastalBeachcomb": {
+              "custom_action_param": {
+                "max_catches": 0
+              }
+            }
+          }
+        },
+        {
+          "name": "20",
+          "label": "$option.Fishing_Catches.case.20",
+          "pipeline_override": {
+            "MaaPetit_CoastalBeachcomb": {
+              "custom_action_param": {
+                "max_catches": 20
+              }
+            }
+          }
+        },
+        {
+          "name": "50",
+          "label": "$option.Fishing_Catches.case.50",
+          "pipeline_override": {
+            "MaaPetit_CoastalBeachcomb": {
+              "custom_action_param": {
+                "max_catches": 50
+              }
+            }
+          }
+        },
+        {
+          "name": "100",
+          "label": "$option.Fishing_Catches.case.100",
+          "pipeline_override": {
+            "MaaPetit_CoastalBeachcomb": {
+              "custom_action_param": {
+                "max_catches": 100
+              }
+            }
+          }
+        }
+      ]
+    },
+    "CoastalBeachcomb_StepMode": {
+      "type": "select",
+      "label": "$option.CoastalBeachcomb_StepMode.label",
+      "description": "$option.CoastalBeachcomb_StepMode.description",
+      "default_case": "pulse",
+      "cases": [
+        {
+          "name": "pulse",
+          "label": "$option.CoastalBeachcomb_StepMode.case.pulse",
+          "pipeline_override": {
+            "MaaPetit_CoastalBeachcomb": {
+              "custom_action_param": {
+                "step_mode": "pulse"
+              }
+            }
+          }
+        },
+        {
+          "name": "continuous",
+          "label": "$option.CoastalBeachcomb_StepMode.case.continuous",
+          "pipeline_override": {
+            "MaaPetit_CoastalBeachcomb": {
+              "custom_action_param": {
+                "step_mode": "continuous"
+              }
+            }
+          }
+        }
+      ]
+    },
+    "CoastalBeachcomb_AutoEat": {
+      "type": "switch",
+      "label": "$option.Fishing_AutoEat.label",
+      "description": "$option.CoastalBeachcomb_AutoEat.description",
+      "default_case": "Yes",
+      "cases": [
+        {
+          "name": "Yes",
+          "label": "$option.common.on_recommended",
+          "pipeline_override": {
+            "MaaPetit_CoastalBeachcomb": {
+              "custom_action_param": {
+                "auto_eat": true
+              }
+            }
+          }
+        },
+        {
+          "name": "No",
+          "label": "$option.common.off",
+          "pipeline_override": {
+            "MaaPetit_CoastalBeachcomb": {
+              "custom_action_param": {
+                "auto_eat": false
+              }
+            }
+          }
+        }
+      ]
+    },
+    "CoastalBeachcomb_RecordHarvest": {
+      "type": "switch",
+      "label": "$option.Fishing_RecordHarvest.label",
+      "description": "$option.CoastalBeachcomb_RecordHarvest.description",
+      "default_case": "Yes",
+      "cases": [
+        {
+          "name": "Yes",
+          "label": "$option.common.on_recommended",
+          "pipeline_override": {
+            "MaaPetit_CoastalBeachcomb": {
+              "custom_action_param": {
+                "record_harvest": true
+              }
+            }
+          }
+        },
+        {
+          "name": "No",
+          "label": "$option.common.off",
+          "pipeline_override": {
+            "MaaPetit_CoastalBeachcomb": {
+              "custom_action_param": {
+                "record_harvest": false
+              }
+            }
+          }
+        }
+      ]
+    },
     "BazaarFishing_MaxCatches": {
       "type": "select",
       "label": "$option.CoastalFishing_MaxCatches.label",
@@ -567,6 +709,25 @@
         "CoastalFishing_TargetQuality",
         "CoastalFishing_AutoEat",
         "CoastalFishing_RecordHarvest"
+      ]
+    },
+    {
+      "name": "coastal_beachcomb",
+      "label": "$task.coastal_beachcomb.label",
+      "description": "$task.coastal_beachcomb.description",
+      "group": [
+        "periodic"
+      ],
+      "default_check": false,
+      "entry": "MaaPetit_CoastalBeachcomb",
+      "controller": [
+        "petit_windows"
+      ],
+      "option": [
+        "CoastalBeachcomb_MaxCatches",
+        "CoastalBeachcomb_StepMode",
+        "CoastalBeachcomb_AutoEat",
+        "CoastalBeachcomb_RecordHarvest"
       ]
     },
     {

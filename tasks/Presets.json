@@ -61,6 +61,22 @@
       ]
     },
     {
+      "name": "CoastalBeachcomb",
+      "label": "$preset.CoastalBeachcomb.label",
+      "description": "$preset.CoastalBeachcomb.description",
+      "icon": "Compass",
+      "task": [
+        {
+          "name": "coastal_beachcomb",
+          "enabled": true
+        },
+        {
+          "name": "close_game",
+          "enabled": false
+        }
+      ]
+    },
+    {
       "name": "BazaarBridgeFishing",
       "label": "$preset.BazaarBridgeFishing.label",
       "description": "$preset.BazaarBridgeFishing.description",
